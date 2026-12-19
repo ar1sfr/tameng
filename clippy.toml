@@ -1,0 +1,4 @@
+# Unwrap/expect/panic are acceptable in tests: a failing test should fail loudly.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true

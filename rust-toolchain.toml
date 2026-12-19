@@ -1,0 +1,6 @@
+# Pinned compiler: everyone, including CI, builds with the same version.
+# Updated deliberately (docs/design/workspace.md §3).
+[toolchain]
+channel = "1.100.1"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-unknown-linux-musl"]

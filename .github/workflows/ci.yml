@@ -1,0 +1,49 @@
+# CI runs the same checks as scripts/check.sh. Design: docs/design/workspace.md §6.
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check-linux:
+    runs-on: ubuntu-latest
+    steps:
+      # Pinned by commit SHA (v7.0.1), not by tag.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install tools
+        run: cargo install --locked cargo-deny cargo-audit
+      - name: Checks
+        run: scripts/check.sh
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and test
+        run: cargo test --workspace --locked
+
+  # TEMPORARY (P2.1): proves the release-build spike builds and runs on Apple Silicon.
+  # Removed together with spikes/ once docs/design/spike-results.md records the result.
+  spike-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build and run the lean spike
+        working-directory: spikes/build-spike-lean
+        run: |
+          uname -m
+          cargo build --release --locked
+          ls -l target/release/build-spike-lean
+          otool -L target/release/build-spike-lean
+          ./target/release/build-spike-lean

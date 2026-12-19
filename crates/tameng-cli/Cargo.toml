@@ -1,0 +1,18 @@
+[package]
+name = "tameng-cli"
+description = "The tameng command-line program."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tameng"
+path = "src/main.rs"
+
+[dependencies]
+# Internal dependencies are added when first used; scripts/check.sh enforces their direction.
+
+[lints]
+workspace = true
