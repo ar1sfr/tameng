@@ -4,8 +4,8 @@
 |---|---|
 | **Date** | 2026-12-19 |
 | **Design** | [workspace.md](workspace.md) §7, review finding F-18 |
-| **Code** | `spikes/build-spike/`, `spikes/build-spike-lean/` (throwaway) |
-| **Status** | Linux/WSL2 (musl, static) **done**. macOS Apple Silicon **pending**: it needs the GitHub repository and CI (open points O-1, O-2). |
+| **Code** | `spikes/build-spike/`, `spikes/build-spike-lean/` (throwaway; removed after this record, available in commit `131c78e`) |
+| **Status** | **Done.** Linux/WSL2 (musl, static) verified locally; macOS Apple Silicon verified in CI (run 50479399824, 2026-12-19). |
 
 ## What was tested
 
@@ -25,7 +25,7 @@ Machine: owner's WSL2, 14 cores, 19 GB RAM. Toolchain: Rust 1.100.1. C toolchain
 | `build-spike` (aws-lc, all typst-assets fonts) | x86_64 glibc | 48.8 MB | 223 s (peak RAM 2.7 GB) | dynamic (glibc) | ✅ |
 | `build-spike` | **x86_64 musl** | 48.7 MB | 195 s | **static** | ✅ |
 | `build-spike-lean` (ring, one OFL font) | **x86_64 musl** | **37.3 MB** | 223 s | **static** | ✅ |
-| `build-spike-lean` | aarch64 macOS | — | — | — | *pending CI* |
+| `build-spike-lean` | **aarch64 macOS** (GitHub runner `macos-26-arm64`) | **30.5 MB** | 563 s (CI runner) | system libraries only: `libSystem`, `libiconv` | ✅ |
 
 **Release-setting variants** (`build-spike`, glibc):
 
@@ -50,7 +50,9 @@ Machine: owner's WSL2, 14 cores, 19 GB RAM. Toolchain: Rust 1.100.1. C toolchain
 6. **Build cost.** A clean release build takes 3–4 minutes and up to 2.7 GB of RAM. Debug builds are much faster (about 55 s clean, seconds incremental). This matters for CI time, not for day-to-day learning.
 7. **Open point for the `tameng-vulndb` design:** `rustls` with `webpki-roots` trusts a bundled set of public CAs. On an office network with **TLS inspection** (a corporate proxy that re-signs HTTPS), `tameng db update` would fail. The options to decide later are the platform verifier (`rustls-platform-verifier`, which uses the OS trust store) or a user-supplied CA file.
 
-## Remaining
+8. **macOS works.** On macOS, binaries always link the system library (`libSystem`), because Apple does not support fully static binaries. That is expected and fine, since every Mac has it. `libiconv` is also a system library. Nothing else is needed at runtime, so NFR-DIST-001 holds on macOS as well.
+9. **CI build time on macOS is about 9.5 minutes** for a clean release build. Release builds in CI should use caching (decided in P6.1).
 
-- Run `build-spike-lean` on macOS Apple Silicon (CI job `spike-macos`), and record the size and the result here.
-- Then delete `spikes/` and the temporary CI job.
+## Closure
+
+All targets are verified. `spikes/` and the temporary `spike-macos` CI job were removed after this record (they remain in Git history, commit `131c78e`).

@@ -171,7 +171,7 @@ Releases are published on GitHub with SHA-256 checksums (NFR-DIST-001, NFR-DIST-
 
 | ID | Step | Covers |
 |---|---|---|
-| P2.1 | Workspace, crate skeletons, CI checks (build, test, clippy, fmt, audit, deny, HTTP-crate confinement per ADR-008 D5); `LICENSE` and licence policy per ADR-002. Includes a **release-build spike**: a throwaway binary linking bundled SQLite, tree-sitter-java, rustls and Typst with embedded fonts, producing a real PDF; built for both targets, run on Linux/WSL2 and on macOS Apple Silicon; static linkage checked; binary size and build time recorded (F-18) — *in progress: Linux/WSL2 done 2026-12-19 ([spike results](../design/spike-results.md)); macOS pending CI* | NFR-SELF-001, NFR-PRIV-002, NFR-DIST-001, NFR-PLAT-001 |
+| P2.1 | Workspace, crate skeletons, CI checks (build, test, clippy, fmt, audit, deny, HTTP-crate confinement per ADR-008 D5); `LICENSE` and licence policy per ADR-002. Includes a **release-build spike**: a throwaway binary linking bundled SQLite, tree-sitter-java, rustls and Typst with embedded fonts, producing a real PDF; built for both targets, run on Linux/WSL2 and on macOS Apple Silicon; static linkage checked; binary size and build time recorded (F-18) — *done 2026-12-19 ([spike results](../design/spike-results.md))* | NFR-SELF-001, NFR-PRIV-002, NFR-DIST-001, NFR-PLAT-001 |
 | P2.2 | Finding model, severity, priority (with the **ranking contract**, F-16) and user configuration in `tameng-core` | FR-GEN-004, FR-GEN-005 |
 | P2.3 | `Ecosystem` and `Detector` traits; project detection | NFR-EXT-001, FR-GEN-003 |
 | P2.4 | CLI: scan the whole project, run a single detector, select output formats | FR-GEN-001, FR-GEN-002, FR-REP-006 |

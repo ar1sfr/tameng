@@ -31,19 +31,3 @@ jobs:
       - name: Build and test
         run: cargo test --workspace --locked
 
-  # TEMPORARY (P2.1): proves the release-build spike builds and runs on Apple Silicon.
-  # Removed together with spikes/ once docs/design/spike-results.md records the result.
-  spike-macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          persist-credentials: false
-      - name: Build and run the lean spike
-        working-directory: spikes/build-spike-lean
-        run: |
-          uname -m
-          cargo build --release --locked
-          ls -l target/release/build-spike-lean
-          otool -L target/release/build-spike-lean
-          ./target/release/build-spike-lean
