@@ -7,3 +7,4 @@ Hours spent per plan step, reviewed at the feasibility checkpoints CP-1 to CP-3 
 | 2026-12-17 … 2026-12-19 | P0, P1 | — | Spec, plan, ADR-001 … ADR-008, independent review. Hours were not tracked before this log existed. |
 | 2026-12-19 | P2.1 | — | Workspace, CI, release-build spike (Linux and macOS). Hours not tracked. |
 | 2026-12-21 | P2.2 | — | tameng-core design, finding model, ranking contract, configuration; learning notes rust/03 and security/01. Owner may fill in hours. |
+| 2026-12-21 | P2.3 | — | Design §15 (traits, detection, graph skeleton, runner); implementation; learning notes rust/04 and security/02. Owner may fill in hours. |

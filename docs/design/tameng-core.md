@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | **Approved** by the owner on 2026-12-21, including the recommendations for O-1 … O-8 |
+| **Status** | §1–§14: **Approved** by the owner on 2026-12-21, including the recommendations for O-1 … O-8. §15 (P2.3 update): **Approved** by the owner on 2026-12-21, including the recommendations for O-9 … O-11. |
 | **Date** | 2026-12-21 |
-| **Plan step** | P2.2 (this document). The trust-boundary parts of the crate are outlined here and detailed in an update for P2.6. |
+| **Plan step** | P2.2 (§1–§14), P2.3 (§15). The trust-boundary parts of the crate are outlined here and detailed in an update for P2.6. |
 | **Covers** | FR-GEN-004, FR-GEN-005, review finding F-16 (ranking contract), ADR-008 D1 (configuration from the user zone only) and D3 (initial budget values) |
 
 ## 1. Purpose
@@ -18,7 +18,7 @@
 | Ranking contract: one deterministic order across all categories (FR-GEN-005, F-16) | P2.2 contract and function; P5.1 uses it with real data | **Detailed** (§5) |
 | User configuration (ADR-008 D1) | P2.2 | **Detailed** (§6) |
 | Scan budget: initial values (ADR-008 D3) | values P2.2; enforcement P2.6 | **Values only** (§7) |
-| `Ecosystem` and `Detector` traits | P2.3 | Outline only |
+| `Ecosystem` and `Detector` traits, project detection, scan runner | P2.3 | **Detailed** (§15) |
 | Bounded reader, sanitiser, canary harness (ADR-008 D2, D4) | P2.6 | Outline only (§10); this document is updated before P2.6 under R-2 |
 | Suppression model (FR-SUP, ADR-008 D7) | P5.2 | Not covered; designed in P5.2 |
 
@@ -417,7 +417,7 @@ Ranking has no errors: every finding can be ranked.
 
 ## 10. Outline for P2.3 and P2.6 (detailed later)
 
-- **P2.3 traits.** `Ecosystem` detects a project type and yields its dependency graph. `Detector` runs one check over a `ScanContext` and returns findings. The signatures are designed in P2.3, through an update of this document.
+- **P2.3 traits.** Designed in §15.
 - **P2.6 trust foundations.** `BoundedReader` (read roots, confinement at open time, size limits), `Budget` (the counters for §7), `Sanitiser` (redaction, terminal neutralisation, format escaping hooks), and the canary-test harness. Designed in P2.6, through an update of this document.
 
 ## 11. Rust concepts introduced
@@ -472,3 +472,338 @@ The configuration directory is resolved by Tameng's own code (about 20 lines, §
 | O-6 | Wall-clock time limit for scans | **None in v1**, for determinism. Revisit at CP-1 if scans are slow. |
 | O-7 | Budget initial values (§7) | **Accept them as initial values**, reviewed at CP-1 and during validation. |
 | O-8 | **Plan order.** P2.4 (CLI) comes before P2.6 (sanitiser), but even file names are untrusted and need terminal neutralisation. | **Run P2.6 before P2.4**: P2.2 → P2.3 → P2.5 → P2.6 → P2.4 → P2.7. The step IDs stay the same. This is a plan change (R-2), so the plan is updated first, if you agree. |
+
+## 15. P2.3 update: `Ecosystem` and `Detector` traits, project detection
+
+| | |
+|---|---|
+| **Status** | **Approved** by the owner on 2026-12-21, including the recommendations for O-9 … O-11. §1–§14 are unchanged by this section. |
+| **Plan step** | P2.3 |
+| **Covers** | NFR-EXT-001 (extension points), FR-GEN-003 (ecosystem detection, unsupported projects), FR-GEN-002 (single detector), FR-DB-005 / review F-13 (missing prerequisites affect only the checks that need them), ADR-005 A2 (resolution status), ADR-008 D2–D3 (file access and budget) |
+
+### 15.1 What a scan looks like
+
+A scan runs in four phases. Each phase has one owner, and only the first touches the file system in P2.3.
+
+```
+ 1. Detect     core walks the scan root and lists build manifests  → ProjectInventory
+ 2. Resolve    each Ecosystem turns its manifests into graphs        → Vec<DependencyGraph>
+ 3. Detect     each selected Detector adds findings to one sink      → findings + RunStatus
+    findings
+ 4. Rank       core sorts the findings with rank() (§5)              → ScanOutcome
+```
+
+Phase 2 runs only when a selected detector needs a dependency graph (§15.4). A scan of secrets alone never resolves dependencies.
+
+Where each part lives:
+
+| Part | Crate | Step |
+|---|---|---|
+| Traits, scan root, inventory, graph type, sink, scan runner | `tameng-core` | P2.3 |
+| Maven `Ecosystem` (resolver) | `tameng-java` | P4.1 |
+| Detectors | `tameng-deps`, `tameng-secrets`, `tameng-sast` | P3–P4 |
+| Choosing which ecosystems and detectors exist (registration) | `tameng-cli` | P2.4 |
+
+The graph type sits in core because `tameng-java` produces it and `tameng-deps` consumes it, and neither may depend on the other (workspace design §5). Core is the shared vocabulary both can see.
+
+### 15.2 Scan root
+
+```rust
+/// The directory being scanned: absolute, canonical, and a directory.
+pub struct ScanRoot { path: PathBuf }            // private field
+
+impl ScanRoot {
+    pub fn open(path: &Path) -> Result<ScanRoot, ScanRootError>;
+    pub fn as_path(&self) -> &Path;
+}
+```
+
+- `open` canonicalises the path once, so every later `ProjectPath` is relative to one fixed directory.
+- It fails with `NotFound`, `NotADirectory` or `Io`. Error messages name the problem, not the path content; the CLI shows the path through the sanitiser (P2.6).
+
+### 15.3 Project detection (FR-GEN-003)
+
+**What is detected.** Build manifests, by **file name only**. Detection lists directories and reads file metadata; it **never reads file content**. Each `Ecosystem` declares its manifest names (§15.5). Core also holds a fixed table of manifests that Tameng recognises but does **not** support in v1, so it can say so instead of reporting "no issues":
+
+| Label | Manifest names |
+|---|---|
+| Gradle | `build.gradle`, `build.gradle.kts`, `settings.gradle`, `settings.gradle.kts` |
+| npm (Node.js) | `package.json` |
+| Go modules | `go.mod` |
+| Cargo (Rust) | `Cargo.toml` |
+| Python | `pyproject.toml`, `requirements.txt`, `setup.py`, `Pipfile` |
+| Ruby | `Gemfile` |
+| Composer (PHP) | `composer.json` |
+
+**How the tree is walked** (O-9, O-11):
+
+- The walk starts at the scan root and descends through subdirectories, because a manifest is often not at the root (for example `backend/pom.xml` in a repository that also holds a frontend). Missing a nested project would silently produce "no issues" for it (principle 3).
+- It never follows symbolic links, neither to files nor to directories (O-11). It uses `symlink_metadata`, which describes the link itself rather than its target. Skipped links are counted and reported.
+- Only regular files count as manifests. FIFOs, sockets and devices are ignored without being opened.
+- It skips these directories by name: `.git`, `target`, `build`, `node_modules`, `.gradle`. They hold version-control data, build output or downloaded dependencies. `target/` in particular can contain copied `pom.xml` files of third-party libraries, which are not the user's project.
+- It is bounded by the budget of §7: `max_dir_depth` and `max_files`. When a limit is reached, the walk stops and the inventory is marked **partial**, with the reason.
+- Entries in each directory are sorted by name before use, so the result is the same on every platform and file system.
+
+```rust
+pub struct ProjectInventory {
+    pub manifests: Vec<DetectedManifest>,        // supported: belongs to an Ecosystem
+    pub unsupported: Vec<UnsupportedManifest>,   // recognised, not supported in v1
+    pub skipped_symlinks: u64,
+    pub completeness: Completeness,              // Complete | Partial { limits: Vec<LimitHit> }
+}
+
+pub struct DetectedManifest   { pub ecosystem: EcosystemId, pub path: ProjectPath }
+pub struct UnsupportedManifest { pub label: &'static str, pub path: ProjectPath }
+```
+
+`label` is Tameng's own text (from the table above), so it is trusted. The path is a `ProjectPath`, so it reaches output only through the sanitiser.
+
+**What the user is told:**
+
+| Inventory | Effect |
+|---|---|
+| Supported manifests found | Dependency detectors run on them. |
+| Only unsupported manifests | Dependency detectors are **unavailable** ("Gradle (`build.gradle`) is not supported in v1"). Secrets and code analysis still run: they do not depend on the build tool. |
+| No manifests at all | Dependency detectors are **unavailable** ("no supported build file was found"). The other detectors still run. |
+| Partial walk | Every output says detection was incomplete and why. |
+
+Grouping manifests into projects (for example, a `pom.xml` listed in a parent's `<modules>` belongs to that parent's build) is ecosystem knowledge, so it is done by the `Ecosystem` in phase 2, not by core.
+
+**Relation to the bounded reader (P2.6).** P2.3 implements the walk with the confinement rules above. P2.6 builds the bounded reader (ADR-008 D2) on top of the same walk, and adds file reading with read roots and size limits. Detection itself never needs to read a file.
+
+### 15.4 `Detector`
+
+```rust
+pub trait Detector {
+    /// Stable, user-facing name, used to run one detector alone (FR-GEN-002).
+    fn id(&self) -> DetectorId;
+    /// What the detector needs before it can run.
+    fn needs(&self) -> Needs;
+    /// Runs the check. Findings go into the sink; the return value says how
+    /// complete the run was.
+    fn run(&self, ctx: &ScanContext<'_>, sink: &mut FindingSink)
+        -> Result<RunStatus, DetectorError>;
+}
+
+pub struct Needs { pub dependency_graph: bool }
+
+#[non_exhaustive]
+pub enum RunStatus {
+    Complete,
+    Partial { limits: Vec<LimitHit> },           // a budget stopped it early
+    Unavailable { reason: UnavailableCheck },    // a prerequisite is missing
+}
+
+#[non_exhaustive]
+pub enum UnavailableCheck {
+    NoSupportedProject,                          // inventory has no supported manifest
+    Database(UnavailableReason),                 // FR-DB-005; type from §4.2
+}
+```
+
+**Design choices, and why:**
+
+1. **Prerequisites are the detector's own business** (F-13, FR-DB-005). The vulnerability database handle is a type of `tameng-vulndb`, which core cannot name. So the CLI builds each detector with whatever it needs (for example `Option<VulnDb>`), and a detector whose prerequisite is missing returns `Unavailable` with the reason. Every other detector still runs.
+2. **A failure stops one detector, never the scan.** `Err(DetectorError)` is recorded as `Failed` for that detector, and the scan continues. A failed or unavailable detector is listed in every output; it never appears as "no findings".
+3. **Findings go into a sink, not a returned `Vec`.** The sink enforces the scan-wide finding limit (§7, `max_findings`) while the detector runs, instead of after it has already used the memory.
+4. **One context parameter.** Everything a detector may use is reached through `ScanContext`. When P2.6 adds the bounded reader and the budget, they become new fields of the context, and the trait signature does not change.
+
+`DetectorId` is a newtype around `&'static str`, like `RuleId`: lowercase letters and `-` only, checked by a test over all registered detectors. The v1 identifiers follow the finding categories (§3.1) (O-10):
+
+| `DetectorId` | Category | Needs graph | Crate |
+|---|---|---|---|
+| `dependencies` | (a) VulnerableDependency | yes | `tameng-deps` |
+| `malicious` | (b) MaliciousPackage | yes | `tameng-deps` |
+| `dependency-sources` | (b) DependencySource | no (reads `pom.xml` and `settings.xml` repository settings) | `tameng-deps` |
+| `secrets` | (c) Secret | no | `tameng-secrets` |
+| `code` | (d) Code | no | `tameng-sast` |
+
+`DetectorError` follows the rule of §8: no variant carries file content or text from the project.
+
+```rust
+#[non_exhaustive]
+#[derive(Debug, thiserror::Error)]
+pub enum DetectorError {
+    #[error("could not read a project file")]
+    Io { path: ProjectPath, #[source] source: std::io::Error },
+    #[error("internal error in a detector: {0}")]
+    Internal(&'static str),                      // Tameng's own text only
+}
+```
+
+### 15.5 `Ecosystem`
+
+```rust
+pub trait Ecosystem {
+    fn id(&self) -> EcosystemId;
+    /// File names that mark a project of this ecosystem, e.g. ["pom.xml"].
+    fn manifest_names(&self) -> &'static [&'static str];
+    /// Turns all manifests of this ecosystem into dependency graphs,
+    /// one per top-level project.
+    fn resolve(&self, env: &ScanEnv<'_>, manifests: &[ProjectPath])
+        -> Result<Vec<DependencyGraph>, EcosystemError>;
+}
+```
+
+- `resolve` receives **all** manifests of its ecosystem at once, because only the ecosystem knows how they group (Maven modules, §15.3).
+- Like a detector, a failing ecosystem does not stop the scan. Its detectors that need a graph return `Unavailable` or `Partial`, with the reason.
+- **NFR-EXT-001 in practice.** Adding Node.js later means: one new `Ecosystem` implementation in a new crate, one registration line in `tameng-cli`, and one new variant in `EcosystemId` (an identifier only, with no logic). Its row moves from the "unsupported" table to the new crate's `manifest_names`. The traits, the walk, the ranking and the runner do not change.
+
+### 15.6 `DependencyGraph` (skeleton; completed in P4.1)
+
+P2.3 fixes the shape and its invariants. The `tameng-java` design (P4.1) adds the Maven-specific fields through an update of this document (R-2).
+
+```rust
+pub struct DependencyGraph {
+    ecosystem: EcosystemId,
+    root_manifest: ProjectPath,
+    nodes: Vec<DependencyNode>,                  // index = NodeId
+    status: ResolutionStatus,
+}
+
+pub struct NodeId(u32);                          // index into nodes
+
+pub struct DependencyNode {
+    pub package: PackageRef,
+    pub scope: Scope,                            // ranking scope, §4.4
+    pub parent: Option<NodeId>,                  // None = direct dependency
+}
+
+#[non_exhaustive]
+pub enum ResolutionStatus {
+    Complete,
+    Partial { gaps: Vec<ResolutionGap> },        // ADR-005 A2
+    // `Imported { .. }` is added with the graph import (FR-DEP-007)
+}
+```
+
+- **A tree, stored in a `Vec`.** After Maven mediation every package appears once, at its nearest position, so the resolved graph is a tree. Each node stores the index of its parent. The chain for FR-DEP-003 is found by following parents to the root, and it becomes `Location::Dependency { chain, .. }` (§3.3).
+- **No cycles by construction.** Nodes are added only through `add_direct(package)` and `add_child(parent, package)`, and a parent must already exist. So a parent's index is always smaller than its child's, and following parents always ends. This is principle 1 again: the rule is in the type, not in a comment.
+- `Scope` in the node is the ranking scope of §4.4. How Maven's scopes (`compile`, `provided`, `runtime`, `test`, `system`) map onto it is a P4.1 decision.
+
+### 15.7 Context, sink and runner
+
+```rust
+/// What every phase may use. P2.6 adds the bounded reader and the budget here.
+pub struct ScanEnv<'a> { root: &'a ScanRoot, config: &'a Config }
+
+/// What a detector sees: the environment plus the results of phases 1 and 2.
+pub struct ScanContext<'a> {
+    env: &'a ScanEnv<'a>,
+    inventory: &'a ProjectInventory,
+    graphs: &'a [DependencyGraph],
+}
+```
+
+Fields are private and reached through methods, so new fields can be added later without breaking detector code.
+
+**Sink.** `FindingSink::push(finding) -> ControlFlow<()>`:
+
+- `Continue(())` while the scan is under `max_findings`;
+- `Break(())` once it is reached: the finding is dropped, the scan is marked partial, and the detector should stop and return `Partial`;
+- a finding whose `FindingKey` was already pushed is ignored and counted, so the same issue never appears twice.
+
+`ControlFlow` is the standard library's type for "keep going or stop", and it works with the `?` operator in loops.
+
+**Runner.** One function in core runs phases 1 to 4:
+
+```rust
+pub fn run_scan(
+    env: &ScanEnv<'_>,
+    ecosystems: &[&dyn Ecosystem],
+    detectors: &[&dyn Detector],
+    selection: &Selection,                       // All | Only(DetectorId)
+) -> Result<ScanOutcome, ScanError>;
+
+pub struct ScanOutcome {
+    pub inventory: ProjectInventory,
+    pub resolutions: Vec<ResolutionRecord>,      // per ecosystem: graphs or failure
+    pub runs: Vec<DetectorRun>,                  // per detector: id + status
+    pub findings: Vec<Finding>,                  // ranked with rank() (§5)
+    pub duplicates_ignored: u64,
+}
+
+pub enum DetectorRunStatus {
+    Complete,
+    Partial { limits: Vec<LimitHit> },
+    Unavailable { reason: UnavailableCheck },
+    Failed,                                      // the reason is logged, not shown with content
+}
+```
+
+- **Deterministic.** Detectors run one after another, ordered by `DetectorId`, not by registration order. The findings are then ranked with `rank()`, so their order does not depend on run order either.
+- **Single detector (FR-GEN-002).** `Selection::Only(id)` runs that detector only, and resolves dependencies only if it needs a graph. An unknown id is a `ScanError` that lists the valid ids.
+- **Fails visibly.** `ScanError` is returned only for problems with the whole scan: an unknown detector id, or a scan root that cannot be listed at all. (Opening the root is checked earlier, by `ScanRoot::open`.) Everything else is a status inside `ScanOutcome`, which every output shows (principle 3).
+- **Panics.** The release profile uses `panic = "abort"` (workspace design), so a panic in a detector stops Tameng with an error instead of producing a report that looks complete. Detectors must not panic; the clippy lints for `unwrap`, `expect` and `panic` (workspace lints) help enforce that.
+- The runner is plain, synchronous code (plan §2.3). Running detectors in parallel can come later if measurements show the need; it would add `Send + Sync` to the traits.
+
+### 15.8 Trait objects: why `&dyn Detector`
+
+The CLI holds a list of different detector types: `DependencyDetector`, `SecretsDetector`, and so on. A `Vec` can only hold one type, so the list holds **trait objects**, `&dyn Detector`: a pointer to the value plus a pointer to a table of its methods (a *vtable*). The method to call is chosen at run time (dynamic dispatch).
+
+The alternative, generics (`fn run_scan<D: Detector>(d: &[D])`), is resolved at compile time, but every element would have to be the same type. A handful of calls per scan makes the cost of dynamic dispatch irrelevant here.
+
+A trait can be used as `dyn` only if it is *dyn-compatible*: for example, no generic methods and no `Self` in return types. A compile-time test keeps both traits dyn-compatible:
+
+```rust
+fn _assert_dyn_compatible(_: &dyn Detector, _: &dyn Ecosystem) {}
+```
+
+### 15.9 Tests
+
+| Area | Tests |
+|---|---|
+| Scan root | Missing path, a file instead of a directory, a relative path canonicalised |
+| Detection | Root `pom.xml`; nested `backend/pom.xml`; multi-module tree; `pom.xml` inside `target/` and `node_modules/` ignored; unsupported manifests labelled; empty directory; sorted output; depth and file limits mark the inventory partial |
+| Detection safety (Unix) | A symlink to a directory outside the root and one inside it are not followed and are counted; a symlinked `pom.xml` is not a manifest; a FIFO named `pom.xml` is ignored without blocking |
+| Graph | Chains from parent links; `add_child` with an unknown parent is rejected; property test: following parents always ends at a direct dependency |
+| Runner (with fake detectors and ecosystems) | Order independent of registration; `Only(id)` runs one detector and skips resolution when not needed; unknown id lists the valid ids; an unavailable or failing detector does not stop the others; the finding limit marks the scan partial; duplicate keys ignored and counted; no supported project makes graph detectors unavailable while the others run |
+| Traits | The dyn-compatibility check above |
+
+### 15.10 Rust concepts introduced
+
+To be covered in `docs/learning/rust/04-traits-and-scan.md`:
+
+- Traits: defining shared behaviour, implementing it for several types
+- Trait objects (`&dyn Trait`), vtables, dynamic vs static dispatch, dyn compatibility
+- Test doubles: fake implementations of a trait in tests
+- `&'static [&'static str]` and why constant tables need no allocation
+- Index-based trees (an "arena"): why Rust code prefers indices over pointers between nodes
+- `std::ops::ControlFlow`
+- Walking directories: `read_dir`, `symlink_metadata` vs `metadata`, `FileType`
+- Structs with several lifetimes (`ScanContext<'a>`)
+
+Security note `docs/learning/security/02-attack-surface-of-a-scanner.md`: following symbolic links (CWE-59), special files that block a reader, unbounded walks (CWE-400), and "fail visibly" (a silent failure reported as "no issues" is a false negative, CWE-390 / CWE-754).
+
+### 15.11 ADR-008 compliance (P2.3 parts)
+
+| Decision | How |
+|---|---|
+| D1 Trust zones | Manifest names and paths from the project are untrusted (`ProjectPath`). Labels and ids are Tameng's own text. Nothing found in the project changes which detectors run. |
+| D2 Bounded reader | Detection reads no file content. The walk follows no symlinks and opens no special files; the reader built in P2.6 reuses it. |
+| D3 Budget | Walk depth, file count and finding count use the §7 limits. Reaching one marks the result partial in every output. |
+| D4 Sanitiser | Errors carry no project content. Paths stay `ProjectPath` until the sanitiser (P2.6). |
+| D5 Network | None. |
+
+### 15.12 Open points for the owner
+
+| ID | Question | Recommendation |
+|---|---|---|
+| O-9 | How far does detection look for manifests? | **The whole tree**, bounded by the §7 budget, skipping `.git`, `target`, `build`, `node_modules` and `.gradle`. Root-only detection is simpler, but would miss nested projects and report "no issues" for them. |
+| O-10 | User-facing detector ids | **`dependencies`, `malicious`, `dependency-sources`, `secrets`, `code`**, matching the finding categories. Short aliases can be added in the CLI (P2.4) if wanted. |
+| O-11 | Symbolic links inside the scan root that point to another place inside it | **Never follow any symlink in v1**, and report how many were skipped. Following links that stay inside the root needs a check on every hop and protection against loops; the benefit is small for Maven projects. |
+
+### 15.13 Refinements made during implementation (2026-12-21)
+
+These refine §15.3–§15.7 without changing their intent. The code is the reference for exact names.
+
+| # | Draft | Implemented | Why |
+|---|---|---|---|
+| 1 | `LimitHit` | `Incompleteness`, shared by the inventory and the detector statuses: `LimitReached(BudgetLimit)`, `UnreadableDirectories { count }`, `ProjectDetection`, `DependencyResolution`. `BudgetLimit` names each §7 limit. | A directory without read permission also makes detection incomplete, and so does a partial graph for the detectors that use it. One type keeps every "why is this partial" in one place. |
+| 2 | `UnavailableCheck`: `NoSupportedProject`, `Database` | Adds `DependencyResolutionFailed` | When every ecosystem fails, a graph detector has nothing to check: that is "unavailable", not "complete". |
+| 3 | The runner propagates statuses | A graph detector's status also becomes partial when detection or resolution was incomplete, even if the detector itself reported `Complete` | The detector cannot know what it was never given. |
+| 4 | Detector ids checked by a test | Also checked by `run_scan` (invalid or duplicate ids, duplicate ecosystems are a `ScanError`) | A cheap check that also protects detectors from other crates. |
+| 5 | `Failed`: "the reason is logged" | `DetectorRunStatus::Failed { error }` keeps the `DetectorError` | Tameng has no log yet. The CLI decides how to show it, and the error carries no project content (§8). |
+| 6 | — | Once the finding limit is reached, later detectors are not run and are marked partial with `LimitReached(Findings)` | Every finding they produced would be dropped. |
+| 7 | — | When the file limit is reached while directories remain unvisited, the inventory is partial | Otherwise a walk that stopped exactly at the limit would look complete. |
+| 8 | `Selection::Only(DetectorId)` | `Selection::Only(&str)` | The name comes from the command line, so it cannot be a `&'static str`. It is only compared, never echoed: the error lists the valid names. |

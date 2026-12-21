@@ -172,3 +172,221 @@ pub fn shuffle<T>(items: &mut [T], mut seed: u64) {
         items.swap(i, j);
     }
 }
+
+/// A fresh directory for one test, removed when dropped.
+pub struct TempDir(pub std::path::PathBuf);
+
+impl TempDir {
+    pub fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("tameng-core-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    /// Writes a file (creating parent directories) and sets its Unix mode.
+    pub fn write(&self, name: &str, content: &[u8], mode: u32) -> std::path::PathBuf {
+        let path = self.0.join(name);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&path, content).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        #[cfg(not(unix))]
+        let _ = mode;
+        path
+    }
+
+    /// Creates an empty file with ordinary permissions.
+    pub fn touch(&self, name: &str) -> std::path::PathBuf {
+        self.write(name, b"", 0o644)
+    }
+
+    /// Creates a directory and its parents.
+    pub fn mkdir(&self, name: &str) -> std::path::PathBuf {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A simple code finding with the given key.
+pub fn finding(key: &str) -> Finding {
+    FindingSpec::new(
+        Category::Code,
+        Severity::High,
+        Exploitation::NotApplicable,
+        Confidence::High,
+        Scope::Production,
+    )
+    .with_file("src/App.java", 1)
+    .build(key)
+}
+
+/// What a [`FakeEcosystem`] returns from `resolve`.
+#[derive(Debug, Clone, Copy)]
+pub enum FakeResolve {
+    /// One complete, empty graph per manifest.
+    CompleteGraphs,
+    /// One graph with a gap.
+    PartialGraph,
+    /// An error.
+    Fail,
+}
+
+/// An `Ecosystem` for tests: claims the given manifest names and counts calls.
+pub struct FakeEcosystem {
+    id: crate::EcosystemId,
+    names: &'static [&'static str],
+    resolve: FakeResolve,
+    calls: std::cell::Cell<u32>,
+}
+
+impl FakeEcosystem {
+    pub fn new(id: crate::EcosystemId, names: &'static [&'static str]) -> Self {
+        Self {
+            id,
+            names,
+            resolve: FakeResolve::CompleteGraphs,
+            calls: std::cell::Cell::new(0),
+        }
+    }
+
+    pub fn maven() -> Self {
+        Self::new(crate::EcosystemId::Maven, &["pom.xml"])
+    }
+
+    pub fn resolving(mut self, resolve: FakeResolve) -> Self {
+        self.resolve = resolve;
+        self
+    }
+
+    pub fn resolve_calls(&self) -> u32 {
+        self.calls.get()
+    }
+}
+
+impl crate::Ecosystem for FakeEcosystem {
+    fn id(&self) -> crate::EcosystemId {
+        self.id
+    }
+
+    fn manifest_names(&self) -> &'static [&'static str] {
+        self.names
+    }
+
+    fn resolve(
+        &self,
+        _env: &crate::ScanEnv<'_>,
+        manifests: &[ProjectPath],
+    ) -> Result<Vec<crate::DependencyGraph>, crate::EcosystemError> {
+        self.calls.set(self.calls.get() + 1);
+        match self.resolve {
+            FakeResolve::CompleteGraphs => Ok(manifests
+                .iter()
+                .map(|m| crate::DependencyGraph::new(self.id, m.clone()))
+                .collect()),
+            FakeResolve::PartialGraph => {
+                let mut graph = crate::DependencyGraph::new(self.id, manifests[0].clone());
+                graph.add_gap(crate::ResolutionGap::LimitReached(
+                    crate::BudgetLimit::GraphNodes,
+                ));
+                Ok(vec![graph])
+            }
+            FakeResolve::Fail => Err(crate::EcosystemError::Internal("fake failure")),
+        }
+    }
+}
+
+/// What a [`FakeDetector`] returns after pushing its findings.
+#[derive(Debug, Clone, Copy)]
+enum FakeOutcome {
+    Complete,
+    Fail,
+    Unavailable(crate::UnavailableCheck),
+}
+
+/// A `Detector` for tests: pushes findings with the given keys, stops at
+/// `Break`, and counts calls.
+pub struct FakeDetector {
+    id: crate::DetectorId,
+    needs: crate::Needs,
+    keys: Vec<String>,
+    outcome: FakeOutcome,
+    calls: std::cell::Cell<u32>,
+}
+
+impl FakeDetector {
+    pub fn new(id: &'static str, needs: crate::Needs) -> Self {
+        Self {
+            id: crate::DetectorId::new(id),
+            needs,
+            keys: Vec::new(),
+            outcome: FakeOutcome::Complete,
+            calls: std::cell::Cell::new(0),
+        }
+    }
+
+    pub fn with_findings(mut self, keys: &[&str]) -> Self {
+        self.keys = keys.iter().map(|k| (*k).to_owned()).collect();
+        self
+    }
+
+    pub fn failing(mut self) -> Self {
+        self.outcome = FakeOutcome::Fail;
+        self
+    }
+
+    pub fn unavailable(mut self, reason: crate::UnavailableCheck) -> Self {
+        self.outcome = FakeOutcome::Unavailable(reason);
+        self
+    }
+
+    pub fn run_calls(&self) -> u32 {
+        self.calls.get()
+    }
+}
+
+impl crate::Detector for FakeDetector {
+    fn id(&self) -> crate::DetectorId {
+        self.id
+    }
+
+    fn needs(&self) -> crate::Needs {
+        self.needs
+    }
+
+    fn run(
+        &self,
+        _ctx: &crate::ScanContext<'_>,
+        sink: &mut crate::FindingSink,
+    ) -> Result<crate::RunStatus, crate::DetectorError> {
+        self.calls.set(self.calls.get() + 1);
+        if let FakeOutcome::Unavailable(reason) = self.outcome {
+            return Ok(crate::RunStatus::Unavailable { reason });
+        }
+        for key in &self.keys {
+            if sink.push(finding(key)).is_break() {
+                return Ok(crate::RunStatus::Partial {
+                    reasons: vec![crate::Incompleteness::LimitReached(
+                        crate::BudgetLimit::Findings,
+                    )],
+                });
+            }
+        }
+        match self.outcome {
+            FakeOutcome::Fail => Err(crate::DetectorError::Internal("fake failure")),
+            _ => Ok(crate::RunStatus::Complete),
+        }
+    }
+}

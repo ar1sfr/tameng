@@ -97,6 +97,76 @@ impl BudgetLimits {
     }
 }
 
+/// One of the limits in [`BudgetLimits`], named in statuses when it is reached.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BudgetLimit {
+    /// `max_file_bytes`.
+    FileBytes,
+    /// `max_total_bytes`.
+    TotalBytes,
+    /// `max_files`.
+    Files,
+    /// `max_dir_depth`.
+    DirDepth,
+    /// `max_git_objects`.
+    GitObjects,
+    /// `max_git_blob_bytes`.
+    GitBlobBytes,
+    /// `max_pom_parent_depth`.
+    PomParentDepth,
+    /// `max_bom_import_depth`.
+    BomImportDepth,
+    /// `max_interpolation_depth`.
+    InterpolationDepth,
+    /// `max_interpolated_value_bytes`.
+    InterpolatedValueBytes,
+    /// `max_graph_nodes`.
+    GraphNodes,
+    /// `max_sast_call_depth`.
+    SastCallDepth,
+    /// `max_findings`.
+    Findings,
+}
+
+impl BudgetLimit {
+    /// Every limit, in the order of [`BudgetLimits::KEYS`].
+    pub const ALL: [BudgetLimit; 13] = [
+        Self::FileBytes,
+        Self::TotalBytes,
+        Self::Files,
+        Self::DirDepth,
+        Self::GitObjects,
+        Self::GitBlobBytes,
+        Self::PomParentDepth,
+        Self::BomImportDepth,
+        Self::InterpolationDepth,
+        Self::InterpolatedValueBytes,
+        Self::GraphNodes,
+        Self::SastCallDepth,
+        Self::Findings,
+    ];
+
+    /// The setting name, as written in the `[budget]` section.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::FileBytes => "max_file_bytes",
+            Self::TotalBytes => "max_total_bytes",
+            Self::Files => "max_files",
+            Self::DirDepth => "max_dir_depth",
+            Self::GitObjects => "max_git_objects",
+            Self::GitBlobBytes => "max_git_blob_bytes",
+            Self::PomParentDepth => "max_pom_parent_depth",
+            Self::BomImportDepth => "max_bom_import_depth",
+            Self::InterpolationDepth => "max_interpolation_depth",
+            Self::InterpolatedValueBytes => "max_interpolated_value_bytes",
+            Self::GraphNodes => "max_graph_nodes",
+            Self::SastCallDepth => "max_sast_call_depth",
+            Self::Findings => "max_findings",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -108,6 +178,13 @@ mod tests {
             assert!(limits.field_mut(key).is_some(), "{key}");
         }
         assert!(limits.field_mut("max_nothing").is_none());
+    }
+
+    #[test]
+    fn every_limit_has_its_key() {
+        for (limit, key) in BudgetLimit::ALL.iter().zip(BudgetLimits::KEYS) {
+            assert_eq!(limit.key(), key);
+        }
     }
 
     #[test]
