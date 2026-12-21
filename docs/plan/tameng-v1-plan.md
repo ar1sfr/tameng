@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | **Approved — v1.2** (v1.0 2026-12-17; v1.1 adds R-6, 2026-12-18; v1.2 applies the P1.7 review, 2026-12-19) |
-| **Date** | 2026-12-19 |
+| **Status** | **Approved — v1.3** (v1.0 2026-12-17; v1.1 adds R-6, 2026-12-18; v1.2 applies the P1.7 review, 2026-12-19; v1.3 changes the P2 execution order, 2026-12-21) |
+| **Date** | 2026-12-21 |
 | **Implements** | [Requirements Specification v1](../spec/tameng-v1-spec.md) |
 | **Language** | Rust — [ADR-001](../adr/0001-implementation-language-rust.md) |
 
@@ -169,10 +169,12 @@ Releases are published on GitHub with SHA-256 checksums (NFR-DIST-001, NFR-DIST-
 
 ### P2 — Foundation
 
+**Execution order** (owner, 2026-12-21; [tameng-core design](../design/tameng-core.md) O-8): **P2.1 → P2.2 → P2.3 → P2.5 → P2.6 → P2.4 → P2.7.** The trust-boundary foundations (P2.6) come before the CLI (P2.4), because even file names are untrusted and must pass through the sanitiser before any terminal output. Step IDs are unchanged.
+
 | ID | Step | Covers |
 |---|---|---|
 | P2.1 | Workspace, crate skeletons, CI checks (build, test, clippy, fmt, audit, deny, HTTP-crate confinement per ADR-008 D5); `LICENSE` and licence policy per ADR-002. Includes a **release-build spike**: a throwaway binary linking bundled SQLite, tree-sitter-java, rustls and Typst with embedded fonts, producing a real PDF; built for both targets, run on Linux/WSL2 and on macOS Apple Silicon; static linkage checked; binary size and build time recorded (F-18) — *done 2026-12-19 ([spike results](../design/spike-results.md))* | NFR-SELF-001, NFR-PRIV-002, NFR-DIST-001, NFR-PLAT-001 |
-| P2.2 | Finding model, severity, priority (with the **ranking contract**, F-16) and user configuration in `tameng-core` | FR-GEN-004, FR-GEN-005 |
+| P2.2 | Finding model, severity, priority (with the **ranking contract**, F-16) and user configuration in `tameng-core` ([design](../design/tameng-core.md), approved 2026-12-21) — *done 2026-12-21* | FR-GEN-004, FR-GEN-005 |
 | P2.3 | `Ecosystem` and `Detector` traits; project detection | NFR-EXT-001, FR-GEN-003 |
 | P2.4 | CLI: scan the whole project, run a single detector, select output formats | FR-GEN-001, FR-GEN-002, FR-REP-006 |
 | P2.5 | Synthetic vulnerable Java/Maven fixture projects (no office data), with a machine-readable answer key, false-positive traps (ADR-006 D2), secret canaries and hostile inputs (ADR-008) | NFR-REPO-001, AC-2 |

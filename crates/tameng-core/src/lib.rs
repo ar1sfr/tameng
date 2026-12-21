@@ -1,14 +1,37 @@
-//! Finding model, severity and priority, configuration, suppression, the Ecosystem and Detector traits, and the trust-boundary components (ADR-008).
+//! Shared vocabulary of Tameng: the finding model, severity and exploitation
+//! signals, the ranking contract, user configuration and scan-budget values.
 //!
-//! Skeleton created in plan step P2.1. Functionality arrives in later steps,
-//! each after its design document is approved (plan rule R-6).
+//! Design: `docs/design/tameng-core.md`. This crate depends on no other Tameng
+//! crate, performs no network access and runs no detection.
 
 #![forbid(unsafe_code)]
 
+mod budget;
+mod config;
+mod date;
+mod error;
+mod finding;
+mod ids;
+mod location;
+mod rank;
+mod severity;
+mod signals;
+mod text;
+
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn skeleton_builds() {
-        assert_eq!(env!("CARGO_PKG_NAME"), "tameng-core");
-    }
-}
+mod testutil;
+
+pub use budget::BudgetLimits;
+pub use config::{
+    Config, ConfigError, ConfigSource, DatabaseConfig, Language, MAX_CONFIG_BYTES, OutputFormat,
+    ReportConfig, load_config,
+};
+pub use date::Date;
+pub use error::ValidationError;
+pub use finding::{Category, Evidence, Finding, Mitigation, OmitReason, Reference};
+pub use ids::{CommitId, CveId, FindingKey, GhsaId, OsvId, OwaspTop10, RuleId};
+pub use location::{EcosystemId, LineSpan, Location, PackageRef, ProjectPath};
+pub use rank::{EPSS_RAISE_THRESHOLD, Priority, RankKey, priority, rank, rank_key};
+pub use severity::{AdvisorySeverity, CvssScore, NormalisedSeverity, Severity, SeveritySource};
+pub use signals::{Confidence, Epss, Exploitation, Scope, UnavailableReason};
+pub use text::{ArgValue, MessageId, Text, UntrustedText, UntrustedUrl};

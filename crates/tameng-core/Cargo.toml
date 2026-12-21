@@ -8,7 +8,12 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
-# Internal dependencies are added when first used; scripts/check.sh enforces their direction.
+# tameng-core depends on no other Tameng crate (scripts/check.sh enforces this).
+thiserror.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
 
 [lints]
 workspace = true
