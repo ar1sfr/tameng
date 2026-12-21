@@ -1,0 +1,48 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>com.example.shop</groupId>
+    <artifactId>webshop</artifactId>
+    <version>1.0.0</version>
+  </parent>
+  <artifactId>shop-extras</artifactId>
+
+  <repositories>
+    <repository>
+      <id>legacy</id>
+      <url>http://repo.example.com/maven</url>
+    </repository>
+    <repository>
+      <id>partner</id>
+      <url>https://partner.example.com/maven</url>
+      <releases>
+        <enabled>true</enabled>
+        <checksumPolicy>ignore</checksumPolicy>
+      </releases>
+    </repository>
+    <repository>
+      <id>mirror</id>
+      <url>https://mirror.example.com/maven</url>
+      <releases>
+        <enabled>true</enabled>
+        <checksumPolicy>fail</checksumPolicy>
+      </releases>
+    </repository>
+  </repositories>
+
+  <!-- These two packages do not exist, so this module cannot be built. -->
+  <dependencies>
+    <dependency>
+      <groupId>com.example.fake</groupId>
+      <artifactId>fast-json-helper</artifactId>
+      <version>1.0.3</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.logging.log4j</groupId>
+      <artifactId>log4j-c0re</artifactId>
+      <version>2.14.1</version>
+    </dependency>
+  </dependencies>
+</project>

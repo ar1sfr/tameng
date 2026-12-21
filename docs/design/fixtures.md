@@ -16,7 +16,7 @@ P2.5 builds the fixtures, the answer key and the tools to compare results. It bu
 
 ```
 fixtures/                          text files, committed
-├── webshop/                       Spring-style, Java 21, two Maven modules
+├── webshop/                       Spring-style, Java 21, three Maven modules
 │   ├── answer-key.toml
 │   └── project/                   what Tameng scans
 └── orders/                        Micronaut-style, Java 25 syntax, one module
@@ -180,3 +180,15 @@ Git cannot store most of these, so `hostile` creates them inside a temporary dir
 | FX-1 | How are fake secrets stored? | **Placeholders, filled in during the test** (§3). Alternative: commit them and allow-list each one on GitHub, which is easier to read but can still alarm a provider. |
 | FX-2 | How much is built now? | **The first set in §5**, extended by each P4 module. Building every case now would mean guessing what the detectors need. |
 | FX-3 | Which Maven version is the reference? | **Maven 3.9.x, installed separately when P4.1 starts.** This machine has 3.10.2, but ADR-005 targets 3.9.x. The alternative is to review 3.10 and amend ADR-005. Nothing in P2.5 depends on it. |
+
+## 13. Refinements made during implementation (2026-12-22)
+
+| # | Design | Implemented | Why |
+|---|---|---|---|
+| 1 | `webshop` has two modules | A third, `shop-extras`, holds the invented packages and the insecure repositories | Those packages do not exist, so their module can never be built. The other two stay buildable for SpotBugs in P4.5. |
+| 2 | "An unused placeholder is an error" | Every planted canary must have a positive `secrets` case for its file and kind, and the reverse | This is the mistake that matters: a secret without a case would later look like a false positive. |
+| 3 | An exact line is preferred | Exact lines are assigned first, for all cases. Nearby lines follow, planted weaknesses before traps, and a case gives up a finding if that lets another case be found too. | The result does not depend on the order of cases or findings. |
+| 4 | Statuses complete, partial, unavailable | Also `failed` | Matches the runner's statuses. |
+| 5 | A command writes out a fixture | It refuses a target that exists or lies inside the repository | A filled-in copy must not be committed by accident. |
+
+**First use of the hostile scenes.** Run once against today's `tameng-core`, outside the repository. The scenes for G-2 to G-7 show the reported flaws, and the scenes for links, special files and depth behave as designed. The empty-resolver part of G-6 needs a fake ecosystem, not a scene, and is tested in `tameng-core`. The FIFO configuration was confirmed earlier, during the triage.

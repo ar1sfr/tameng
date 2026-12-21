@@ -34,8 +34,11 @@ ALLOWED = {
     "tameng-sast": {"tameng-core"},
     "tameng-report": {"tameng-core"},
     "tameng-ai": {"tameng-core"},
+    "tameng-fixtures": set(),  # test-only; judges the others, so it uses none of them
     "tameng-cli": None,  # composition root: may depend on every crate
 }
+# Crates that must never reach a released binary: dev-dependencies only.
+TEST_ONLY = {"tameng-fixtures"}
 meta = json.load(sys.stdin)
 names = {p["name"] for p in meta["packages"]}
 bad = []
@@ -44,7 +47,10 @@ for p in meta["packages"]:
     if name not in ALLOWED:
         bad.append(f"{name}: not listed in the allowed-dependency table")
         continue
-    internal = {d["name"] for d in p["dependencies"] if d["name"] in names}
+    for d in p["dependencies"]:
+        if d["name"] in TEST_ONLY and d["kind"] != "dev":
+            bad.append(name + " -> " + d["name"] + " must be a dev-dependency")
+    internal = {d["name"] for d in p["dependencies"] if d["name"] in names - TEST_ONLY}
     allowed = ALLOWED[name]
     if allowed is not None and not internal <= allowed:
         bad.append(f"{name} -> {sorted(internal - allowed)} is not allowed")

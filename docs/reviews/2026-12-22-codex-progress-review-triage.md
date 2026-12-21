@@ -11,7 +11,7 @@ The first triage ([2026-12-19](2026-12-19-codex-review-triage.md)) recorded F-1 
 
 ## How the findings were checked
 
-- **Reproduced:** run against commit `01773ef` with a throwaway program outside the repository.
+- **Reproduced:** run against the code of commit `01773ef` with a throwaway program outside the repository.
 - **Read:** the cited code or document was read and says what the review claims.
 - **Judgement:** an assessment, not a defect that can be proven.
 
@@ -28,7 +28,7 @@ The first triage ([2026-12-19](2026-12-19-codex-review-triage.md)) recorded F-1 
 | ID | Severity (review → triage) | Checked | Assessment | Step |
 |---|---|---|---|---|
 | G-1 | medium | Read | Accepted. The answer key needs a schema, stable IDs, one-to-one matching and expected statuses. | P2.5 |
-| G-2 | high | Read | Accepted. Today only file *names* outside the root can be collected; the same flaw would expose content once files are read. The race itself was not reproduced. | P2.6 |
+| G-2 | high | Reproduced (with the P2.5 scenes) | Accepted. While a directory was swapped for a link, 1,458 of 20,000 walks listed a file outside the project. Today only *names* can be collected; the same flaw would expose content once files are read. | P2.6 |
 | G-3 | high → medium | Reproduced | Accepted. A default configuration that links into the scanned project is loaded, a FIFO blocks forever, and a dangling link silently means defaults. Lowered because a project cannot create that link itself. | P2.6 |
 | G-4 | high → medium | Reproduced | Accepted. 5,000 empty directories with `max_files = 1` are reported as `Complete`. Lowered because the effect is resource use, not disclosure. | P2.6 |
 | G-5 | high | Reproduced | Accepted. A 20-character key name shaped like an AWS key is echoed in the error, and `ProjectPath` shows its content in `Debug`. | P2.6 |

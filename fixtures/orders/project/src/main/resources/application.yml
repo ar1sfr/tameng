@@ -1,0 +1,9 @@
+micronaut:
+  application:
+    name: orders
+
+datasources:
+  default:
+    url: jdbc:postgresql://db.example.com/orders
+    username: orders
+    password: "@@canary:password:2@@"

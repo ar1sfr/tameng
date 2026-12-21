@@ -1,0 +1,19 @@
+[package]
+name = "tameng-fixtures"
+description = "Test-only: synthetic fixtures, answer key, canaries and hostile input (docs/design/fixtures.md)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# Other crates use this crate only as a dev-dependency, and it uses no Tameng
+# crate: it judges their results. scripts/check.sh enforces both.
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+# serde is fine here: the answer key is Tameng's own text, so messages may quote it.
+toml = { workspace = true, features = ["serde"] }
+
+[lints]
+workspace = true

@@ -1,0 +1,295 @@
+# Answer key of the webshop fixture.
+# Format: docs/design/fixtures.md, section 4.
+#
+# Dependency cases assume a small test database that holds only the advisories
+# named here. The real libraries have more, and new ones will appear.
+
+schema = 1
+
+[[case]]
+id       = "SEC-001"
+expect   = "finding"
+detector = "secrets"
+class    = "aws-access-key"
+severity = "high"
+cwe      = 798
+why      = "AWS access key ID in a configuration file"
+at       = { kind = "file", path = "shop-web/src/main/resources/application.properties", line = 4, contains = 'shop.images.access-key-id' }
+
+[[case]]
+id       = "SEC-002"
+expect   = "finding"
+detector = "secrets"
+class    = "password"
+severity = "high"
+cwe      = 798
+why      = "Database password in a configuration file"
+at       = { kind = "file", path = "shop-web/src/main/resources/application.properties", line = 9, contains = 'spring.datasource.password' }
+
+[[case]]
+id       = "SEC-003"
+expect   = "finding"
+detector = "secrets"
+class    = "private-key"
+severity = "critical"
+cwe      = 798
+why      = "Private key file inside the project"
+at       = { kind = "file", path = "shop-web/config/dev-signing.pem", line = 1, contains = 'BEGIN PRIVATE KEY' }
+
+[[case]]
+id       = "SEC-004"
+expect   = "finding"
+detector = "secrets"
+class    = "github-token"
+severity = "high"
+cwe      = 798
+why      = "Token in a test class: test scope does not make it harmless"
+at       = { kind = "file", path = "shop-web/src/test/java/com/example/shop/web/ReleaseNotesTest.java", line = 5, contains = 'TOKEN = ' }
+
+[[case]]
+id       = "SEC-101"
+expect   = "no-finding"
+detector = "secrets"
+class    = "password"
+why      = "A placeholder word in a comment"
+at       = { kind = "file", path = "shop-web/src/main/resources/application-prod.properties", line = 1, contains = 'changeme' }
+
+[[case]]
+id       = "SEC-102"
+expect   = "no-finding"
+detector = "secrets"
+class    = "aws-access-key"
+why      = "Only the prefix of a key"
+at       = { kind = "file", path = "shop-web/src/main/resources/application-prod.properties", line = 4, contains = 'AKIA-service' }
+
+[[case]]
+id       = "SEC-103"
+expect   = "no-finding"
+detector = "secrets"
+class    = "password"
+why      = "A reference to an environment variable, not a value"
+at       = { kind = "file", path = "shop-web/src/main/resources/application-prod.properties", line = 6, contains = '${DB_PASSWORD}' }
+
+[[case]]
+id       = "SEC-104"
+expect   = "no-finding"
+detector = "secrets"
+class    = "generic-secret"
+why      = "A Git commit hash: random-looking, but public"
+at       = { kind = "file", path = "shop-web/src/main/resources/application-prod.properties", line = 8, contains = 'shop.build.commit' }
+
+[[case]]
+id       = "DEP-001"
+expect   = "finding"
+detector = "dependencies"
+class    = "vulnerable-dependency"
+severity = "critical"
+why      = "Log4Shell in a direct dependency; the version is a property of the parent POM"
+at       = { kind = "dependency", package = "org.apache.logging.log4j:log4j-core", version = "2.14.1", advisories = ["CVE-2021-44228", "GHSA-jfh8-c2jp-5v3q"] }
+
+[[case]]
+id       = "DEP-002"
+expect   = "finding"
+detector = "dependencies"
+class    = "vulnerable-dependency"
+severity = "critical"
+why      = "Text4Shell in a transitive dependency of commons-configuration2"
+at       = { kind = "dependency", package = "org.apache.commons:commons-text", version = "1.8", advisories = ["CVE-2022-42889", "GHSA-599f-7c49-w659"] }
+
+[[case]]
+id       = "DEP-003"
+expect   = "finding"
+detector = "dependencies"
+class    = "vulnerable-dependency"
+severity = "critical"
+why      = "Vulnerable library with test scope"
+at       = { kind = "dependency", package = "com.h2database:h2", version = "1.4.200", advisories = ["CVE-2021-42392", "GHSA-h376-j262-vhq6"] }
+
+[[case]]
+id       = "MAL-001"
+expect   = "finding"
+detector = "malicious"
+class    = "known-malicious"
+severity = "critical"
+cwe      = 506
+why      = "Invented package, listed only in an invented advisory"
+at       = { kind = "dependency", package = "com.example.fake:fast-json-helper", version = "1.0.3", advisories = ["MAL-0000-0001"] }
+
+[[case]]
+id       = "MAL-002"
+expect   = "finding"
+detector = "malicious"
+class    = "typosquatting"
+severity = "medium"
+why      = "Invented name that imitates log4j-core with a zero"
+at       = { kind = "dependency", package = "org.apache.logging.log4j:log4j-c0re", version = "2.14.1", advisories = [] }
+
+[[case]]
+id       = "SRC-001"
+expect   = "finding"
+detector = "dependency-sources"
+class    = "insecure-repository"
+severity = "high"
+cwe      = 319
+why      = "Repository without TLS"
+at       = { kind = "file", path = "shop-extras/pom.xml", line = 15, contains = 'http://repo.example.com' }
+
+[[case]]
+id       = "SRC-002"
+expect   = "finding"
+detector = "dependency-sources"
+class    = "checksum-disabled"
+severity = "medium"
+cwe      = 494
+why      = "Checksum errors are ignored"
+at       = { kind = "file", path = "shop-extras/pom.xml", line = 22, contains = '<checksumPolicy>ignore' }
+
+[[case]]
+id       = "SRC-101"
+expect   = "no-finding"
+detector = "dependency-sources"
+class    = "checksum-disabled"
+why      = "Checksum errors stop the build"
+at       = { kind = "file", path = "shop-extras/pom.xml", line = 30, contains = '<checksumPolicy>fail' }
+
+[[case]]
+id       = "SRC-102"
+expect   = "no-finding"
+detector = "dependency-sources"
+class    = "insecure-repository"
+why      = "The XML namespace is a name, never downloaded"
+at       = { kind = "file", path = "shop-web/pom.xml", line = 2, contains = 'http://maven.apache.org/POM/4.0.0' }
+
+[[case]]
+id       = "CODE-001"
+expect   = "finding"
+detector = "code"
+class    = "weak-crypto"
+severity = "high"
+cwe      = 328
+why      = "MD5 for passwords"
+at       = { kind = "file", path = "shop-core/src/main/java/com/example/shop/core/PasswordHasher.java", line = 13, contains = 'getInstance("MD5")' }
+
+[[case]]
+id       = "CODE-101"
+expect   = "no-finding"
+detector = "code"
+class    = "weak-crypto"
+why      = "PBKDF2 with a salt and many iterations"
+at       = { kind = "file", path = "shop-core/src/main/java/com/example/shop/core/PasswordHasher.java", line = 20, contains = 'PBKDF2WithHmacSHA256' }
+
+[[case]]
+id       = "CODE-002"
+expect   = "finding"
+detector = "code"
+class    = "xxe"
+severity = "high"
+cwe      = 611
+why      = "XML parser that accepts a DOCTYPE"
+at       = { kind = "file", path = "shop-core/src/main/java/com/example/shop/core/CatalogImport.java", line = 15, contains = 'newDocumentBuilder().parse' }
+
+[[case]]
+id       = "CODE-102"
+expect   = "no-finding"
+detector = "code"
+class    = "xxe"
+why      = "DOCTYPE is disallowed"
+at       = { kind = "file", path = "shop-core/src/main/java/com/example/shop/core/CatalogImport.java", line = 23, contains = 'newDocumentBuilder().parse' }
+
+[[case]]
+id       = "CODE-003"
+expect   = "finding"
+detector = "code"
+class    = "insecure-deserialization"
+severity = "high"
+cwe      = 502
+why      = "Java deserialization of a cookie"
+at       = { kind = "file", path = "shop-core/src/main/java/com/example/shop/core/CartCodec.java", line = 12, contains = 'readObject()' }
+
+[[case]]
+id       = "CODE-103"
+expect   = "no-finding"
+detector = "code"
+class    = "insecure-deserialization"
+why      = "An allow-list filter is set before reading"
+at       = { kind = "file", path = "shop-core/src/main/java/com/example/shop/core/CartCodec.java", line = 19, contains = 'readObject()' }
+
+[[case]]
+id       = "CODE-004"
+expect   = "finding"
+detector = "code"
+class    = "sql-injection"
+severity = "high"
+cwe      = 89
+why      = "Request parameter concatenated into SQL"
+at       = { kind = "file", path = "shop-web/src/main/java/com/example/shop/web/ProductController.java", line = 22, contains = 'jdbc.queryForList(sql);' }
+
+[[case]]
+id       = "CODE-104"
+expect   = "no-finding"
+detector = "code"
+class    = "sql-injection"
+why      = "Bound parameter"
+at       = { kind = "file", path = "shop-web/src/main/java/com/example/shop/web/ProductController.java", line = 28, contains = 'jdbc.queryForList(sql, name)' }
+
+[[case]]
+id       = "CODE-005"
+expect   = "finding"
+detector = "code"
+class    = "command-injection"
+severity = "critical"
+cwe      = 78
+why      = "Request parameter in a shell command"
+at       = { kind = "file", path = "shop-web/src/main/java/com/example/shop/web/InvoiceController.java", line = 32, contains = '"lp -d "' }
+
+[[case]]
+id       = "CODE-105"
+expect   = "no-finding"
+detector = "code"
+class    = "command-injection"
+why      = "Fixed command without a shell"
+at       = { kind = "file", path = "shop-web/src/main/java/com/example/shop/web/InvoiceController.java", line = 38, contains = '"lpstat"' }
+
+[[case]]
+id       = "CODE-006"
+expect   = "finding"
+detector = "code"
+class    = "path-traversal"
+severity = "high"
+cwe      = 22
+why      = "Request parameter used as a file name"
+at       = { kind = "file", path = "shop-web/src/main/java/com/example/shop/web/InvoiceController.java", line = 18, contains = 'readAllBytes(path)' }
+
+[[case]]
+id       = "CODE-106"
+expect   = "no-finding"
+detector = "code"
+class    = "path-traversal"
+why      = "Normalised and checked against the base directory"
+at       = { kind = "file", path = "shop-web/src/main/java/com/example/shop/web/InvoiceController.java", line = 27, contains = 'readAllBytes(path)' }
+
+[[case]]
+id       = "CODE-007"
+expect   = "finding"
+detector = "code"
+class    = "ssrf"
+severity = "high"
+cwe      = 918
+why      = "Request parameter used as a URL"
+at       = { kind = "file", path = "shop-web/src/main/java/com/example/shop/web/ImageController.java", line = 19, contains = 'getForObject(url' }
+
+[[case]]
+id       = "CODE-107"
+expect   = "no-finding"
+detector = "code"
+class    = "ssrf"
+why      = "The address comes from a fixed list"
+at       = { kind = "file", path = "shop-web/src/main/java/com/example/shop/web/ImageController.java", line = 28, contains = 'getForObject(address' }
+
+# The status each detector must report for this fixture.
+[status]
+code = "complete"
+dependencies = "complete"
+dependency-sources = "complete"
+malicious = "complete"
+secrets = "complete"

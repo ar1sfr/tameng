@@ -1,0 +1,77 @@
+# Answer key of the orders fixture.
+# Format: docs/design/fixtures.md, section 4.
+#
+# Dependency cases assume a small test database that holds only the advisories
+# named here. The real libraries have more, and new ones will appear.
+
+schema = 1
+
+[[case]]
+id       = "ORD-001"
+expect   = "finding"
+detector = "secrets"
+class    = "password"
+severity = "high"
+cwe      = 798
+why      = "Database password in a YAML file"
+at       = { kind = "file", path = "src/main/resources/application.yml", line = 9, contains = 'password:' }
+
+[[case]]
+id       = "ORD-002"
+expect   = "finding"
+detector = "code"
+class    = "sql-injection"
+severity = "high"
+cwe      = 89
+why      = "Request parameter concatenated into SQL (Micronaut)"
+at       = { kind = "file", path = "src/main/java/com/example/orders/OrderController.java", line = 25, contains = '+ status +' }
+
+[[case]]
+id       = "ORD-003"
+expect   = "finding"
+detector = "code"
+class    = "weak-crypto"
+severity = "high"
+cwe      = 338
+why      = "Predictable random generator for a reset token"
+at       = { kind = "file", path = "src/main/java/com/example/orders/TrackingCode.java", line = 13, contains = 'random.nextLong()' }
+
+[[case]]
+id       = "ORD-101"
+expect   = "no-finding"
+detector = "code"
+class    = "sql-injection"
+why      = "Bound parameter"
+at       = { kind = "file", path = "src/main/java/com/example/orders/OrderController.java", line = 32, contains = 'WHERE status = ?' }
+
+[[case]]
+id       = "ORD-102"
+expect   = "no-finding"
+detector = "code"
+class    = "weak-crypto"
+why      = "Cryptographic random generator"
+at       = { kind = "file", path = "src/main/java/com/example/orders/TrackingCode.java", line = 18, contains = 'SECURE.nextBytes' }
+
+[[case]]
+id       = "ORD-103"
+expect   = "no-finding"
+detector = "dependencies"
+class    = "vulnerable-dependency"
+why      = "A fixed version of the vulnerable library in webshop"
+at       = { kind = "dependency", package = "org.apache.logging.log4j:log4j-core", version = "2.25.6", advisories = [] }
+
+[[case]]
+id       = "ORD-104"
+expect   = "no-finding"
+detector = "malicious"
+class    = "typosquatting"
+why      = "A real library whose name resembles log4j-core"
+at       = { kind = "dependency", package = "org.apache.logging.log4j:log4j-api", version = "2.25.6", advisories = [] }
+
+# The status each detector must report for this fixture.
+[status]
+code = "complete"
+dependencies = "complete"
+dependency-sources = "complete"
+malicious = "complete"
+secrets = "complete"
