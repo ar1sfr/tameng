@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | Accepted; amended 2026-12-19 (P1.7 review) |
+| **Status** | Accepted; amended 2026-12-19 (P1.7 review) and 2026-12-22 (progress review) |
 | **Date** | 2026-12-19 |
 | **Decided by** | Project owner |
 | **Plan step** | P1.5 |
@@ -139,3 +139,13 @@ The owner decided on 2026-12-19 that office-derived results stay **as local as p
 - **Nothing derived from office projects is committed**: no counts, no descriptions, no anonymised summaries.
 - `docs/validation/` holds Tier-1 results only.
 - A fixed miss becomes a new synthetic fixture (D6). The fixture is written from the general weakness pattern, not from the office case.
+
+## Amendment 2 — 2026-12-22 (progress review: G-1)
+
+Source: [review](../reviews/2026-12-22-codex-progress-review.md). Approved by the owner. Details: [fixtures design](../design/fixtures.md) §4.
+
+- **Schema.** The answer key is a versioned TOML file. Each case has a stable ID, an explicit `finding` or `no-finding` expectation, a detector, a class, a severity, an optional CWE, and a location that is a file line, a dependency or a Git commit.
+- **One-to-one matching.** One finding satisfies at most one case, and one case uses at most one finding. An exact line is preferred within the ±2 tolerance of A2.
+- **Unexpected findings.** A finding that matches no case fails the test until it is added to the key or fixed.
+- **Status gate.** The key records the status each detector must report. The recall and false-positive gates count only when it matches, so a check that did not run cannot score well by staying silent.
+- **Fake secrets** are placeholders in the repository. Reference tools run on a written-out copy of a fixture.

@@ -315,7 +315,7 @@ if metadata.len() > MAX_CONFIG_BYTES { … }
 file.take(MAX_CONFIG_BYTES + 1).read_to_end(&mut bytes)?;   // never more than the limit
 ```
 
-- Checks use the **opened file's** metadata. Checking the path and then opening it leaves a gap where the file could be swapped (a *TOCTOU* race: time of check vs time of use).
+- Checks use the **opened file's** metadata. Checking the path and then opening it leaves a gap where the file could be swapped (a *TOCTOU* race: time of check vs time of use). This does not cover everything: see [security note 02](../security/02-attack-surface-of-a-scanner.md) §3.
 - `take(n)` wraps the reader so it stops after `n` bytes, even if the file grew after the size check.
 - `#[cfg(unix)]` compiles the permission check only on Unix-like systems, which covers both of Tameng's platforms. `mode() & 0o022` tests the group-write and other-write bits.
 

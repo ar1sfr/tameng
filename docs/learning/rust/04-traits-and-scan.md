@@ -32,7 +32,7 @@ impl Detector for SecretsDetector {
 - the compiler reports a missing method at the `impl`, not at some distant call site;
 - a trait can also carry constants, associated types and default methods.
 
-**`&self`, not `&mut self`.** Every method takes `&self`: running a detector must not change the detector. The scan's mutable state lives elsewhere, in the `FindingSink` passed as `&mut`. Because there is only one `&mut FindingSink` at a time, the borrow checker guarantees that two detectors can never write into it simultaneously.
+**`&self`, not `&mut self`.** Every method takes `&self`, a shared borrow: a detector is not expected to change while it runs. This is not an absolute guarantee, because a type can opt in to *interior mutability* (§5 shows `Cell`). The scan's mutable state lives elsewhere, in the `FindingSink` passed as `&mut`. Because there is only one `&mut FindingSink` at a time, the borrow checker guarantees that two detectors can never write into it simultaneously.
 
 ## 2. Trait objects: `&dyn Detector`
 
@@ -83,6 +83,7 @@ Not every trait can become `dyn Trait`. A vtable needs one fixed function pointe
 
 - no method is generic (`fn f<T>(&self, t: T)` would need infinitely many entries);
 - no method returns `Self` (the size of `Self` is unknown behind the pointer);
+- a method that breaks these rules can still be declared with `where Self: Sized`; it is then left out of the vtable and cannot be called through `dyn`;
 - every method has a receiver such as `&self`.
 
 If someone later adds a generic method to `Detector`, the CLI's `Vec<&dyn Detector>` would break, but possibly in a different crate and a different step. So core holds a tiny guard:
@@ -222,7 +223,7 @@ Points worth remembering:
 
 - **`metadata` follows symbolic links; `symlink_metadata` does not.** `DirEntry::file_type()` behaves like `symlink_metadata`: a link is reported as a link. Checking `is_symlink()` first means a link is never mistaken for the directory it points to.
 - **Match guards** (`Ok(t) if t.is_dir()`) let one `match` handle "succeeded and is a directory". The final `_` covers both errors and unusual file types, so nothing unexpected is ever opened.
-- **`read_dir` order is not defined.** It depends on the file system. Sorting by name makes the result identical on every machine, which matters for reproducible reports.
+- **`read_dir` order is not defined.** It depends on the file system. Sorting by name gives a fixed order for the names the file system returns, which matters for reproducible reports. The names themselves can still differ between systems, for example on a case-insensitive macOS volume.
 - **An explicit stack instead of recursion.** The walk uses `Vec<(PathBuf, u64)>` as a stack. Recursion depth would grow with directory depth; a heap-allocated stack cannot overflow the thread's stack, and the depth limit is checked explicitly.
 
 ## 10. Smaller syntax you will meet

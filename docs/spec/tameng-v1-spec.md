@@ -329,7 +329,7 @@ None at the moment.
 | OQ-8 | AI in v1? | Yes |
 | OQ-9 | macOS Intel? | Apple Silicon only |
 | OQ-10 | Performance targets? | None for now; tune over time |
-| OQ-11 | Validating findings | Findings must match, and be confirmable by, comparable tools |
+| OQ-11 | Validating findings | A finding must be confirmed by a comparable tool on triage, by a fixture answer key, or by documented manual confirmation (AC-2, revised in v1.1) |
 | OQ-12 | Pending proposals | All accepted |
 | OQ-6 | Initial vulnerability classes for (d) | Recommendation adopted: 7 classes in two stages (§5.5) |
 | OQ-13 | Reference tools for validation (AC-2) | Per category, run locally in offline/no-telemetry mode; CodeQL on public code only; two-tier method — see [ADR-006](../adr/0006-validation-plan.md) |
@@ -354,3 +354,4 @@ None at the moment.
 |---|---|---|
 | 1.0 | 2026-12-17 | Approved by the owner |
 | 1.1 | 2026-12-19 | Applied the P1.7 independent review ([review](../reviews/2026-12-19-codex-design-review.md), [triage](../reviews/2026-12-19-codex-review-triage.md)): FR-DEP-001 resolution status, FR-DEP-007 graph import, FR-SEC-003 scope, FR-SUP-003/004 suppression visibility and trust, FR-DB-005 missing database, FR-AI-002 wording, FR-AI-008 AI trust, §2.4 open-source status, §7 limitations, §8 note scope, AC-2/3/4 wording, §9.2 verification map, ADR-008 |
+| 1.1 (correction) | 2026-12-22 | §11.1 OQ-11 wording aligned with AC-2 as revised in v1.1 (progress review G-1). No requirement changed. |

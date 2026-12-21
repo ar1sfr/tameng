@@ -62,7 +62,7 @@ The independent review (F-16) pointed out a trap: the absence of a KEV listing c
 
 | Situation | What it means | What Tameng says |
 |---|---|---|
-| The CVE is not in KEV | No *observed* exploitation is known. That is **not** proof that there is none. | "Not in CISA KEV" (never "not exploited") |
+| The CVE is not in KEV | The CVE is absent from the KEV snapshot Tameng consulted. Nothing more: it is **not** proof that there is no exploitation. | "Not in CISA KEV" (never "not exploited") |
 | The advisory has no CVE (e.g. a GHSA-only advisory) | KEV and EPSS cannot even be consulted | "No CVE: exploitation data not available" |
 | The database is missing or broken | Tameng could not look | "Exploitation data unavailable", in the summary too |
 | A secret or a code weakness | The question does not apply | Nothing |
@@ -83,7 +83,7 @@ Low confidence lowers a finding by one class. That reduces alert fatigue without
 
 - A vulnerable library used only by tests (Maven `test` scope) usually cannot be reached by an attacker in production, so it is lowered by one class.
 - **Two deliberate exceptions:**
-  1. **Malicious packages are never lowered for test scope.** A malicious package does its damage when it *runs*, and test dependencies run on developer laptops and CI servers during every build. Those machines hold source code, credentials and deployment keys. This is how many supply-chain attacks work: the target is the build, not production.
+  1. **Malicious packages are never lowered for test scope.** A malicious package does its damage when it *runs*, and test dependencies run on developer laptops and CI servers whenever the tests run. Those machines hold source code, credentials and deployment keys. This is how many supply-chain attacks work: the target is the build, not production.
   2. **Secrets are never lowered for test scope.** A real credential in a test file is still a real credential, and it is just as readable in the repository.
 - Unknown scope counts as production: once again, unknown is not good news.
 
@@ -108,7 +108,7 @@ Building the core model also involved several classic weaknesses, each named wit
 | **Terminal escape injection** (CWE-150) | A file named `x\x1b[2J.java` clearing or rewriting the user's terminal when its name is printed | File names are untrusted (`ProjectPath` has no `Display`), and the sanitiser (P2.6) neutralises control characters |
 | **Trusting configuration from the scanned project** | A malicious repository shipping a config file that enables AI uploads or relaxes limits | Configuration comes only from the user zone. `--config` pointing inside the project is refused (ADR-008 D1). |
 | **Incorrect permissions** (CWE-732) | Another local user editing a world-writable config file to change Tameng's behaviour | A config file writable by group or others is refused |
-| **Time-of-check / time-of-use race** (CWE-367) | Checking a path, then opening a file that was swapped in between | Checks use the metadata of the already opened file. Reading is capped with `take()`. |
+| **Time-of-check / time-of-use race** (CWE-367) | Checking a path, then opening a file that was swapped in between | Checks use the metadata of the already opened file. Reading is capped with `take()`. Known gap: the open can block on a FIFO, and the default path may be a link into the project (review finding G-3, fixed in P2.6). |
 | **Uncontrolled resource consumption** (CWE-400) | Huge files, endless POM parent chains, `${a}` → `${b}` → `${a}` loops | A scan budget with explicit limits; a reached limit marks the result **partial**, never silently complete |
 
 The common thread is a **trust boundary**: anything that comes from the scanned project or the internet is data, never instructions, and never printed raw.

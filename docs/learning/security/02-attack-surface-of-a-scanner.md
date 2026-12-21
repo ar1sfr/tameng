@@ -45,7 +45,7 @@ Opening it for reading **blocks until someone writes to it**. A scanner that ope
 
 ## 3. Check-then-use races (CWE-367, preview of P2.6)
 
-The walk only lists names and types; it opens nothing. Reading files comes in P2.6 with the bounded reader, and there a classic race applies:
+The walk never opens *files*, but it does open *directories*: `read_dir` is an open. So the race below already exists in P2.3, in a smaller form. Between the moment an entry is classified as a directory and the moment it is listed, it can be replaced by a symbolic link, and the walk then lists names outside the project (review finding G-2, fixed in P2.6). When file content is read, the same race becomes serious:
 
 ```
 1. check:  is config.properties a regular file inside the root?   → yes
@@ -53,7 +53,12 @@ The walk only lists names and types; it opens nothing. Reading files comes in P2
 3. use:    open("config.properties")                               → reads the key
 ```
 
-This is a *time-of-check to time-of-use* (TOCTOU) race. The fix, which note 03 showed for the configuration file, is to **open first, then check the opened file**: the checks then apply to the object that is actually read. ADR-008 D2 requires the bounded reader to work that way.
+This is a *time-of-check to time-of-use* (TOCTOU) race. **Open first, then check the opened file** makes the checks apply to the object that is actually read. That is necessary, but not sufficient:
+
+- **The open itself can block.** Opening a FIFO waits for a writer before any check can run. The open must be non-blocking.
+- **The check does not say how the object was reached.** A regular file with good permissions passes every check, even if a swapped directory led to it. Confinement means opening each path component relative to an already opened directory, and refusing links at every step.
+
+The bounded reader in P2.6 has to solve both.
 
 ## 4. Unbounded work (CWE-400, CWE-770)
 
@@ -61,7 +66,7 @@ This is a *time-of-check to time-of-use* (TOCTOU) race. The fix, which note 03 s
 
 **Tameng's defence.**
 
-- The walk uses the budget values from P2.2 (`max_files`, `max_dir_depth`).
+- The walk uses the budget values from P2.2 (`max_files`, `max_dir_depth`). Known gap: only files are counted, so a tree of many empty directories is not limited yet (review finding G-4, fixed in P2.6).
 - It uses an explicit heap stack instead of recursion, so a deep tree cannot overflow the call stack.
 - It skips directories that are large and never the user's own project: `.git`, `target`, `build`, `node_modules`, `.gradle` (O-9).
 - The finding count is capped too (`max_findings`), *while* detectors run, not afterwards.
@@ -121,7 +126,7 @@ ADR-008 D1 puts everything under the scan root in the **untrusted** zone. In P2.
 |---|---|---|
 | Symlink to files outside the project | CWE-59 | Never follow links; count and report them |
 | FIFO or device named like a manifest | CWE-400 | Only regular files are considered; nothing is opened |
-| Race between check and open | CWE-367 | No opens in P2.3; open-then-check in P2.6 |
+| Race between check and open | CWE-367 | Not solved in P2.3: directories are opened by path (G-2). Handle-based, non-blocking opens in P2.6 |
 | Huge or deeply nested trees | CWE-400, CWE-770 | Budget limits, explicit stack, skipped directories |
 | Silent failure reported as "no issues" | CWE-390, CWE-754 | Four statuses per detector, shown in every output |
 | Unsupported project reported as clean | — (FR-GEN-003) | "Not supported" is reported explicitly |

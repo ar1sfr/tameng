@@ -124,8 +124,8 @@ This is one of Rust's biggest advantages over Go.
 pub enum Severity { Low, Medium, High, Critical }
 ```
 
-- `derive(Ord)` orders values by declaration order, so `Critical > Low` holds and sorting findings is just `sort()`.
-- `derive(Serialize)` (serde) generates the code that turns the type into JSON, with no hand-written conversion. SARIF is a different structure, so it still needs a small mapping layer from the report model (ADR-007 D5).
+- `derive(Ord)` orders values by declaration order, so `Critical > Low` holds. This orders *severities* only. Findings need their own ordering, and `tameng-core` ended up using explicit rank tables instead (note 03).
+- `derive(Serialize)` (serde) implements serde's format-independent interface. A serializer such as `serde_json` then produces the JSON, with no hand-written conversion. SARIF is a different structure, so it still needs a small mapping layer from the report model (ADR-007 D5).
 
 ```rust
 pub enum Location {
@@ -198,7 +198,7 @@ findings.extend(check_xxe(&path, &content));
 **The concept:**
 
 - `async` in Rust helps when **waiting on many I/O operations at once**, such as thousands of network connections.
-- It requires an extra *runtime* (usually tokio) and makes code more complex. Calling an async function from synchronous code only creates a *future*: nothing runs until an executor drives it, and `.await` is only available inside async code. There are also extra rules about lifetimes and `Send`.
+- It needs something that polls the futures, in practice usually a runtime such as tokio, and makes code more complex. Calling an async function from synchronous code only creates a *future*: nothing runs until an executor drives it, and `.await` is only available inside async code. There are also extra rules about lifetimes and `Send`.
 
 **Why Tameng avoids async:**
 
@@ -223,7 +223,7 @@ let findings: Vec<Finding> = files
 | `#![forbid(unsafe_code)]` | `unsafe` switches off part of Rust's memory-safety guarantees. Tameng's own code never uses it. | Around 70% of serious vulnerabilities in C/C++ software come from memory bugs. Rust prevents these at compile time. |
 | `rustls` instead of OpenSSL | A TLS implementation written in Rust, with no C code | Heartbleed (CVE-2014-0160) was a memory bug in OpenSSL |
 | `quick-xml` for `pom.xml` | It does not process DTDs, so it is **immune to XXE** | XXE is one of the weaknesses Tameng itself detects (FR-CODE). We prevent it in our own code first. |
-| The `regex` crate | Its engine runs in linear time, so it is **immune to ReDoS** (CWE-1333) | Tameng scans untrusted files. With a backtracking regex engine, a crafted file could make Tameng hang. |
+| The `regex` crate | Its engine runs in linear time, so it avoids catastrophic backtracking (ReDoS, CWE-1333). Total work still grows with input size and number of patterns, so it must be bounded | Tameng scans untrusted files. With a backtracking regex engine, a crafted file could make Tameng hang. |
 | Pure-Rust dependencies where possible | Fewer C libraries means a smaller attack surface and easier static builds. Not every dependency is pure Rust: bundled SQLite and the tree-sitter Java grammar compile C code, and the P2.1 spike proves the static build early. | Reduces supply-chain risk in Tameng itself |
 
 **Masking secrets through the type system.** This uses the *newtype* pattern:

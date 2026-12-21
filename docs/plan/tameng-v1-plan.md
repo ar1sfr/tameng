@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | **Approved — v1.3** (v1.0 2026-12-17; v1.1 adds R-6, 2026-12-18; v1.2 applies the P1.7 review, 2026-12-19; v1.3 changes the P2 execution order, 2026-12-21) |
-| **Date** | 2026-12-21 |
+| **Status** | **Approved — v1.4** (v1.0 2026-12-17; v1.1 adds R-6, 2026-12-18; v1.2 applies the P1.7 review, 2026-12-19; v1.3 changes the P2 execution order, 2026-12-21; v1.4 assigns the findings of the [progress review](../reviews/2026-12-22-codex-progress-review-triage.md), 2026-12-22) |
+| **Date** | 2026-12-22 |
 | **Implements** | [Requirements Specification v1](../spec/tameng-v1-spec.md) |
 | **Language** | Rust — [ADR-001](../adr/0001-implementation-language-rust.md) |
 
@@ -42,6 +42,19 @@ Some design documents must also settle specific topics raised by the P1.7 review
 | `tameng-secrets` (P4.4) | Git scope: refs (default: all local branches and tags), shallow clones, submodules, commit messages, binary and large blobs; reporting of skipped content; commit-aware locations (F-11). |
 | `tameng-sast` (P4.5, P4.6) | The analysis contract per rule: supported Java syntax (JDK 21 and 25) and framework APIs; when Tameng reports a pattern, a verified flow or a limitation; name and type resolution; sources, sinks and sanitisers; how far analysis goes across methods and files (F-17). |
 
+The progress review of 2026-12-22 ([triage](../reviews/2026-12-22-codex-progress-review-triage.md)) adds these:
+
+| Before or in step | Mandatory topics |
+|---|---|
+| P2.6 | Handle-based confinement and non-blocking opens; what the budget counts; which project text may be shown at all; "discovery incomplete", "no supported project" and "no usable graph" as separate statuses (G-2 to G-7) |
+| P3.1 | Redirect policy, first-update floors, storage and display terms per feed; owner of the version comparator before P3.2 (G-14) |
+| P4.1 | Node IDs scoped to a graph; imported graphs with several parents; ecosystem identifiers and NFR-EXT-001 (G-10, G-11) |
+| P4.2 | Severity source on the finding; EPSS without KEV (G-12) |
+| P5.2 | Where the fingerprint key lives; approval bound to a project and to exact bytes (G-15) |
+| P5.3 | Trusted link destinations; success separate from coverage; safe report writes (G-16) |
+| P5.4 | Consent bound to the account; sources the AI may read; absolute quality floors (G-17) |
+| First office run | Isolated inputs without credentials, and the exact offline commands (G-18) |
+
 A design document may be updated during implementation, but under R-2: the change is approved before the code follows it.
 
 ### Feasibility checkpoints (F-19)
@@ -50,7 +63,7 @@ v1 remains one release (R-4). Inside it there are three **checkpoints**. They ar
 
 | ID | When | Question |
 |---|---|---|
-| CP-1 | After the first end-to-end slice works (a scan producing a report), around P2.4–P2.6 | Do the foundations hold? Is the pace sustainable for learning? |
+| CP-1 | After P2.4, when the first end-to-end slice works: one secret rule finds a planted secret in a P2.5 fixture, and the terminal shows it redacted (G-19). Full reports come in P5.3. | Do the foundations hold? Is the pace sustainable for learning? |
 | CP-2 | After the Maven resolver (P4.1) | Does resolution match Maven closely enough (ADR-006 V-4)? |
 | CP-3 | After the first stage-2 data-flow rule (P4.6) | Is the analysis depth promised in spec §5.5 achievable? |
 
@@ -90,7 +103,8 @@ tameng/
 │   ├── tameng-secrets/        category (c) secrets, including git history
 │   ├── tameng-sast/           category (d) Java source analysis
 │   ├── tameng-report/         HTML, Markdown, PDF, JSON, SARIF; ID/EN text
-│   └── tameng-ai/             OpenRouter client, redaction, request preview
+│   ├── tameng-ai/             OpenRouter client, redaction, request preview
+│   └── tameng-fixtures/       test-only: fixtures, answer key, canaries (P2.5)
 ├── fixtures/                  synthetic, intentionally vulnerable Java projects
 └── docs/                      spec, plan, adr, design, learning
 ```
@@ -176,9 +190,9 @@ Releases are published on GitHub with SHA-256 checksums (NFR-DIST-001, NFR-DIST-
 | P2.1 | Workspace, crate skeletons, CI checks (build, test, clippy, fmt, audit, deny, HTTP-crate confinement per ADR-008 D5); `LICENSE` and licence policy per ADR-002. Includes a **release-build spike**: a throwaway binary linking bundled SQLite, tree-sitter-java, rustls and Typst with embedded fonts, producing a real PDF; built for both targets, run on Linux/WSL2 and on macOS Apple Silicon; static linkage checked; binary size and build time recorded (F-18) — *done 2026-12-19 ([spike results](../design/spike-results.md))* | NFR-SELF-001, NFR-PRIV-002, NFR-DIST-001, NFR-PLAT-001 |
 | P2.2 | Finding model, severity, priority (with the **ranking contract**, F-16) and user configuration in `tameng-core` ([design](../design/tameng-core.md), approved 2026-12-21) — *done 2026-12-21* | FR-GEN-004, FR-GEN-005 |
 | P2.3 | `Ecosystem` and `Detector` traits; project detection ([design](../design/tameng-core.md) §15, approved 2026-12-21) — *done 2026-12-22* | NFR-EXT-001, FR-GEN-003 |
-| P2.4 | CLI: scan the whole project, run a single detector, select output formats | FR-GEN-001, FR-GEN-002, FR-REP-006 |
-| P2.5 | Synthetic vulnerable Java/Maven fixture projects (no office data), with a machine-readable answer key, false-positive traps (ADR-006 D2), secret canaries and hostile inputs (ADR-008) | NFR-REPO-001, AC-2 |
-| P2.6 | Trust-boundary foundations in `tameng-core` (ADR-008): trust zones in configuration loading, bounded file reader, scan budget, output sanitiser with secret redaction, canary-test harness, egress test harness | NFR-PRIV-001, NFR-SELF-001, FR-SEC-003 |
+| P2.4 | CLI: scan the whole project, run a single detector, select output formats. Includes the **first end-to-end slice** (G-19): one simple secret rule, shared with the sanitiser of P2.6, with terminal output. The full secrets module stays in P4.4. | FR-GEN-001, FR-GEN-002, FR-REP-006, part of FR-SEC-001 |
+| P2.5 | Synthetic vulnerable Java/Maven fixture projects (no office data), with a machine-readable answer key, false-positive traps (ADR-006 D2), secret canaries and hostile inputs (ADR-008) ([design](../design/fixtures.md), approved 2026-12-22). Starts from an approved answer-key schema (G-1) and covers the cases of G-2 to G-7 | NFR-REPO-001, AC-2 |
+| P2.6 | Trust-boundary foundations in `tameng-core` (ADR-008): trust zones in configuration loading, bounded file reader, scan budget, output sanitiser with secret redaction, canary-test harness, egress test harness. Also **corrects P2.2 and P2.3**: G-2 to G-9, duplicate findings (G-12), CI targets and audit exceptions (G-13) | NFR-PRIV-001, NFR-SELF-001, FR-SEC-003, FR-GEN-003 |
 | P2.7 | **SAST feasibility spike** (throwaway code): one stage-1 pattern rule and one stage-2 source-to-sink flow on synthetic fixtures, using tree-sitter-java, on JDK 21 and JDK 25 syntax. The findings feed the `tameng-sast` design document and its ADR-1xx (F-17) | FR-CODE-001 |
 
 ### P3 — Local vulnerability database
