@@ -54,5 +54,5 @@ The first triage ([2026-12-19](2026-12-19-codex-review-triage.md)) recorded F-1 
 |---|---|
 | 1. Which part of P2.5 will the owner do? | None: see the decision above. |
 | 2. Which result counts as the first end-to-end slice? | One secret rule on the P2.5 fixture, shown in the terminal (P2.4). |
-| 3. Omit free-form project text when it cannot be shown safely? | Open: decided in the P2.6 design. |
-| 4. Is an explicit "review incomplete" result acceptable? | Open: decided in the P2.6 design. |
+| 3. Omit free-form project text when it cannot be shown safely? | Yes, by kind of text: names are shown sanitised, source snippets not yet, values and free text never ([design §16.5](../design/tameng-core.md), O-14). |
+| 4. Is an explicit "review incomplete" result acceptable? | Yes ([design §16.6](../design/tameng-core.md), O-15). |

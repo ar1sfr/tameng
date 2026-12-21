@@ -2,9 +2,9 @@
 
 | | |
 |---|---|
-| **Status** | §1–§14: **Approved** by the owner on 2026-12-21, including the recommendations for O-1 … O-8. §15 (P2.3 update): **Approved** by the owner on 2026-12-21, including the recommendations for O-9 … O-11. |
+| **Status** | §1–§14: **Approved** by the owner on 2026-12-21, including the recommendations for O-1 … O-8. §15 (P2.3 update): **Approved** by the owner on 2026-12-21, including the recommendations for O-9 … O-11. §16 (P2.6 update): **Approved** by the owner on 2026-12-22, including the recommendations for O-12 … O-17. |
 | **Date** | 2026-12-21 |
-| **Plan step** | P2.2 (§1–§14), P2.3 (§15). The trust-boundary parts of the crate are outlined here and detailed in an update for P2.6. |
+| **Plan step** | P2.2 (§1–§14), P2.3 (§15), P2.6 (§16). |
 | **Covers** | FR-GEN-004, FR-GEN-005, review finding F-16 (ranking contract), ADR-008 D1 (configuration from the user zone only) and D3 (initial budget values) |
 
 ## 1. Purpose
@@ -418,7 +418,7 @@ Ranking has no errors: every finding can be ranked.
 ## 10. Outline for P2.3 and P2.6 (detailed later)
 
 - **P2.3 traits.** Designed in §15.
-- **P2.6 trust foundations.** `BoundedReader` (read roots, confinement at open time, size limits), `Budget` (the counters for §7), `Sanitiser` (redaction, terminal neutralisation, format escaping hooks), and the canary-test harness. Designed in P2.6, through an update of this document.
+- **P2.6 trust foundations.** Designed in §16.
 
 ## 11. Rust concepts introduced
 
@@ -807,3 +807,248 @@ These refine §15.3–§15.7 without changing their intent. The code is the refe
 | 6 | — | Once the finding limit is reached, later detectors are not run and are marked partial with `LimitReached(Findings)` | Every finding they produced would be dropped. |
 | 7 | — | When the file limit is reached while directories remain unvisited, the inventory is partial | Otherwise a walk that stopped exactly at the limit would look complete. |
 | 8 | `Selection::Only(DetectorId)` | `Selection::Only(&str)` | The name comes from the command line, so it cannot be a `&'static str`. It is only compared, never echoed: the error lists the valid names. |
+
+---
+
+## 16. P2.6 update: file access, budget, sanitiser and honest statuses
+
+| | |
+|---|---|
+| **Status** | **Approved** by the owner on 2026-12-22, including the recommendations for O-12 … O-17. |
+| **Plan step** | P2.6 |
+| **Covers** | ADR-008 D1–D5, NFR-PRIV-001, NFR-SELF-001, FR-SEC-003, FR-GEN-003 |
+| **Corrects** | Review findings G-2 to G-9, the duplicate handling of G-12, and the CI targets and audit exceptions of G-13 |
+| **Replaces** | Where §3, §6, §7, §8 or §15 say something else, this section applies. |
+
+### 16.1 The problem in one table
+
+| Finding | Today | After P2.6 | Section |
+|---|---|---|---|
+| G-2 | A directory swapped for a link during the walk leads outside the project (1,458 of 20,000 walks) | Impossible by construction: directories are opened from their parent's handle, never by path | 16.2 |
+| G-3 | A configuration that links into the project is accepted; a FIFO hangs; a dangling link means defaults | Rejected; rejected without waiting; an error | 16.4 |
+| G-4 | 5,000 empty directories do not count | Every directory entry counts, before it is stored | 16.3 |
+| G-5 | A key name or path can carry a secret into an error or `Debug` | Raw types cannot be formatted; only the sanitiser's output can | 16.5 |
+| G-6 | "Nothing found" and "could not look" are mixed up | Separate statuses and one overall verdict | 16.6 |
+| G-7 | Two different non-UTF-8 names become equal | Paths keep their exact bytes | 16.2 |
+| G-8, G-9, G-12, G-13 | Gaps in tests, CI and duplicate handling | Closed | 16.7, 16.8 |
+
+### 16.2 File access by handle
+
+**Why checking a path is not enough.** The current walk asks "is this a directory, not a link?" and then opens it *by name*. Between the two, the name can start to mean something else. This is a TOCTOU race (CWE-367). Checking more often makes the gap smaller but never closes it.
+
+**The rule.** An open directory is a *handle*: it keeps referring to the same directory, whatever happens to its name. So:
+
+1. The scan root is opened once and the handle is kept for the whole scan.
+2. Everything below is opened **from the handle of its parent**, one name at a time (`openat`). A name is never `..` and never contains `/`.
+3. Every open uses these flags:
+
+| Flag | Effect |
+|---|---|
+| `O_NOFOLLOW` | Fails if the name is a symbolic link |
+| `O_DIRECTORY` (directories) | Fails if it is not a directory |
+| `O_NONBLOCK` (files) | A FIFO does not wait for a writer |
+| `O_CLOEXEC` | Child programs do not inherit the handle |
+
+4. For a file, the type and size are then read **from the handle** (`fstat`), so the file that was checked is the file that is read. Anything but a regular file is refused.
+
+If a directory is swapped for a link, the open fails and the directory counts as unreadable. The scan is partial, and nothing outside was read.
+
+**Tested before proposing it.** A prototype outside the repository ran 20,000 walks against the swap scene of P2.5, during about 23,000 swaps. It listed an outside file **0** times. The FIFO opened in microseconds and was recognised as not regular.
+
+**Limit of the guarantee.** Hard links and bind mounts are not links in this sense: such a file really is in the project directory. Creating them needs access to the machine, not just a repository, because Git stores neither.
+
+**New dependency: `rustix`** (1.1.6, Apache-2.0 or MIT). The standard library cannot do this on stable Rust: `std::fs::Dir` is still unstable in our pinned 1.100.1.
+
+| Option | Assessment |
+|---|---|
+| **`rustix`** (recommended) | Safe functions for exactly these system calls. Adds `bitflags` and `linux-raw-sys` on Linux; `bitflags`, `errno` and `libc` on macOS. |
+| `cap-std` | A complete replacement for `std::fs` built around handles. More convenient, but more code to trust than we need. |
+| Check the path again after opening | No dependency, but the race stays. |
+| Call `libc` ourselves | Needs `unsafe`, which the workspace forbids. |
+
+`rustix` contains `unsafe` code itself. That is the point: the unsafe part lives in one widely used library instead of in ours.
+
+**Types.**
+
+```rust
+/// The scan root: an open handle, plus the path for the user's own messages.
+pub struct ScanRoot { /* private */ }
+
+/// Reads files below the scan root. The only way to get project content (ADR-008 D2).
+impl ScanEnv<'_> {
+    pub fn read(&self, path: &ProjectPath) -> Result<FileContent, ReadError>;
+}
+
+pub struct FileContent { /* private bytes; no Display; Debug prints the length only */ }
+
+pub enum ReadError { TooLarge, NotRegular, Unavailable, BudgetExhausted }
+```
+
+- `read` starts at the root handle and opens each component of the path as above, so it is as safe as the walk.
+- It reads at most `max_file_bytes + 1` bytes. If the extra byte arrives, the file is `TooLarge`, even if it grew after its size was checked. Nothing partial is returned.
+- **A failed read is recorded by the reader itself** and makes the running detector's status partial. A detector cannot forget to report it.
+- Other read roots (the local Maven repository in P4.1, the Git directory in P4.4) will use the same code with their own handle. P2.6 builds the scan root only.
+
+**One walk, shared by all.** The walk runs once. It returns the manifests and the list of files, so detectors do not walk again and all see the same project.
+
+**Paths keep their bytes (G-7).** `ProjectPath` stores the exact name instead of a repaired one (`to_string_lossy`). Equality and order use the bytes. It loses `Display`, and `Debug` prints a placeholder.
+
+### 16.3 What the budget counts
+
+| Limit | Counts | Change |
+|---|---|---|
+| `max_entries` (was `max_files`), 200,000 | **Every** entry read from a directory: files, directories, links and others | Renamed, because the old name was wrong. Nothing has been released, so nobody's configuration breaks. |
+| `max_file_bytes`, 8 MiB | One file | Enforced now |
+| `max_total_bytes`, 2 GiB | All bytes read in the whole scan, by all detectors together | Enforced now |
+| `max_dir_depth`, 64 | Nesting | The walk keeps one handle per level, so this also bounds open handles |
+| `max_evidence_bytes`, 64 MiB (new) | Project text kept in findings | `max_findings` limits their number, not their size |
+
+- **Counted before stored.** An entry is charged as it is read. A directory with ten million entries stops at the limit instead of filling the memory first.
+- **Still deterministic.** The operating system returns names in no fixed order, so "the first 200,000" would differ between machines. If a directory does not fit in the remaining budget, its listing is **discarded as a whole**. Only the known manifest names (about 20) are then looked up in it directly. The walk stops and is partial.
+- That lookup also improves G-6: a `pom.xml` in the root is found even if the root holds a million other files.
+- One budget object lives in `ScanEnv` for all phases. It uses `Cell` counters, because the scan runs in one thread.
+
+**Skipped directories.** Today every directory named `target` or `build` is skipped, wherever it is. A Java package `com.example.build` is a normal source directory and would be left out without a word, a false negative. Proposed: skip `target` and `build` **only next to a build manifest**, where they are build output. `.git`, `node_modules` and `.gradle` are always skipped. The inventory counts skipped directories, as it does links.
+
+### 16.4 Configuration file (G-3)
+
+The configuration belongs to the user, so links are allowed: many people keep such files in a dotfiles repository. The file it finally leads to is what counts.
+
+1. Open without waiting (`O_NONBLOCK`), then check type, permissions and size **on the handle**.
+2. Resolve the real path and confirm that it is the same file as the handle (device and inode number).
+3. If the real path is inside the scan root, refuse it. This now applies to the default file as well as `--config`.
+4. "Not found" means defaults only if the name itself does not exist. A dangling link is an error.
+
+**Consequence:** scanning your whole home directory is refused if it contains Tameng's configuration. The message says so and suggests scanning the project directory.
+
+`UnknownKey` no longer repeats the key. It gives the line and the valid settings: *"Unknown setting on line 3. Valid settings in [database]: …"*. That is safe, and more helpful.
+
+### 16.5 The sanitiser (G-5)
+
+**Principle: raw text has no way out.** Types with project data (`UntrustedText`, `UntrustedUrl`, `ProjectPath`, `PackageRef`, `FileContent`) have no `Display`, and their `Debug` prints a placeholder. The only type that can be printed is the sanitiser's result:
+
+```rust
+pub struct SafeText(String);                    // Display; created only by Sanitiser
+
+impl Sanitiser {
+    pub fn path(&self, path: &ProjectPath) -> SafeText;
+    pub fn package(&self, package: &PackageRef) -> SafeText;
+    pub fn text(&self, text: &UntrustedText) -> SafeText;
+}
+```
+
+Printing a raw path becomes a **compile error**, not something a reviewer has to notice. Report crates accept `SafeText` and add their own escaping for HTML, Markdown and so on (ADR-007).
+
+Errors follow the same rule. `DetectorError` and `EcosystemError` keep only the *kind* of an I/O error (such as "permission denied"), not the original error, whose text can contain a path.
+
+**Steps, in this order:**
+
+1. **Redact known values:** every secret a detector found in this scan (at least 8 characters), also in its URL-encoded form. Shorter values are not searched for, because replacing every `test` or `admin` would destroy the output.
+2. **Redact by rule:** the shared rules below. The result is `[REDACTED:aws-access-key]`, never a part of the value.
+3. **Check for disguise:** remove control and invisible characters and apply steps 1 and 2 again. If something matches only now, the whole text is replaced.
+4. **Neutralise:** control characters, escape sequences, text-direction characters and invisible characters are written visibly, for example `\u{1b}`. Bytes that are not UTF-8 become `\xFF`, and a backslash becomes `\\`, so two different names never look the same.
+5. **Shorten** to 300 characters. This comes last: shortening first could cut a secret in half, so that no rule recognises the rest.
+
+All findings are collected before anything is printed, so step 1 knows every secret, including one that was found last.
+
+**Shared secret rules.** They live in `tameng_core::secrets`. The sanitiser and the secrets detector (P2.4 and P4.4) use the same list, so what is detected is also redacted.
+
+| Rule | Recognises |
+|---|---|
+| `aws-access-key` | `AKIA` or `ASIA` and 16 characters |
+| `github-token` | `ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and `github_pat_` tokens |
+| `private-key` | A PEM private key block, or its beginning if the end is missing |
+| `url-credentials` | `user:password@` in a URL |
+
+P4.4 extends the list. **New dependency: `regex`** (1.13.2, MIT or Apache-2.0; adds `regex-automata`, `regex-syntax`, `aho-corasick` and `memchr`). It guarantees linear time, so hostile input cannot make a rule run for hours (ReDoS, CWE-1333). It also works on bytes, so files that are not UTF-8 can be searched. P4.4 needs it in any case.
+
+**Which project text may be shown at all?** Rules recognise secrets with a known shape. They cannot recognise that `Summer2026` is a password. So the kind of text decides:
+
+| Kind | Example | Shown? |
+|---|---|---|
+| Position | Line number, rule, CWE | Yes: Tameng's own data |
+| Names | Path, package, version | Yes, sanitised. Without them a finding is useless. |
+| Published text | Advisory summary from OSV | Yes, sanitised |
+| Source snippets | The line with the finding | **Not in P2.6.** The output says "omitted" and gives file and line. P4.5 may propose a masked form for code findings. |
+| Values and free text | Configuration values, commit messages, parser messages | **Never** |
+
+**What remains possible.** A secret without a known shape, used as a file or package name, would still be shown. We accept this and document it. The alternative is a report without locations.
+
+### 16.6 Honest statuses (G-6)
+
+New distinctions:
+
+| Situation | Status |
+|---|---|
+| Whole tree seen, no supported manifest | `NoSupportedProject` |
+| No manifest found, but the walk was incomplete | `DiscoveryIncomplete` (new) |
+| Manifests found, but no dependency graph came back | `NoUsableGraph` (new) |
+| Some manifests have no graph | Partial: `UnresolvedManifests { count }` (new) |
+| The type of an entry could not be read | Partial: `UnreadableEntries { count }` (new; until now silently ignored) |
+| Files skipped by the reader | Partial: `SkippedFiles { count }` (new) |
+
+- `Needs` gets two independent flags: `inventory` and `dependency_graph`. A detector that needs only manifests, such as `dependency-sources`, now also becomes partial when discovery was incomplete.
+- **One overall verdict.** `ScanOutcome::verdict()` returns `Complete` or `Incomplete`. It is `Complete` only if every selected detector was complete.
+
+An incomplete scan without findings must never say "no issues". It says: **"Review incomplete: no findings so far, but not everything was checked"**, with the reasons. P2.4 gives this its own exit code, so CI scripts can tell the difference.
+
+### 16.7 Duplicates (G-12)
+
+Today the first finding with a key wins, so a weaker duplicate can hide a stronger one. New rule: findings with the same key are **merged**. The one that ranks higher is kept, and it gains the references of the other. The result does not depend on the order in which they arrive. A finding that only improves an existing one is accepted even when `max_findings` is reached.
+
+### 16.8 Tests, CI and egress
+
+**Regression tests (G-2 to G-7).** Each uses its P2.5 scene and must fail on today's code. The race test runs until a fixed number of swaps has happened and checks that swaps really took place. The canary search runs over errors, `Debug` output and sanitised text.
+
+**Corrected old tests (G-9).** The FIFO test uses the P2.5 scene, which fails if there is no FIFO. The unreadable-directory test must create its condition or fail. The stacking test starts at P2. The runner test compares with a written-out order instead of calling `rank()`.
+
+**Egress check (G-8).** `scripts/egress.sh` runs a program under `strace` and fails on **any** `socket` call. That covers DNS and UDP as well, because both need a socket. A small program that sends one UDP packet to the local machine is the **positive control**: if the check does not catch it, the check itself fails. Tried out: the control gives 1 socket, a walk gives 0. P2.6 runs it on an example program that scans a fixture. The CLI follows in P2.4, opening a report in P5.3, and release binaries in P6.2. It runs on Linux only.
+
+**Network guard.** `h2` is added to `deny.toml`. Clippy forbids `std::net` types in every crate, because the dependency list cannot see the standard library. `tameng-vulndb` and `tameng-ai` get an exception when they need one.
+
+**CI targets (G-13).** Linux also builds and tests the musl target. The macOS job checks that it really runs on arm64.
+
+**Audit exceptions (G-13).** Exceptions are written in `deny.toml` only, with an expiry date. `scripts/check.sh` passes them to `cargo audit` and fails when one has expired.
+
+### 16.9 Not in this step
+
+| Topic | Step |
+|---|---|
+| The secrets detector, terminal output, exit codes | P2.4 |
+| Read roots for Maven and Git | P4.1, P4.4 |
+| `NodeId` from another graph (G-10), a new ecosystem without changing core (G-11) | P4.1 |
+| Severity source, EPSS without KEV (rest of G-12) | P4.2 |
+| Escaping for HTML, Markdown, PDF, JSON and SARIF | P5.3 |
+
+### 16.10 Order of work
+
+Each part ends with `scripts/check.sh` passing.
+
+1. Handles, walk and byte-exact paths (G-2, G-7)
+2. Budget and reader (G-4)
+3. Configuration (G-3)
+4. Secret rules, sanitiser and safe errors (G-5)
+5. Statuses, verdict and duplicates (G-6, G-12)
+6. Old tests, egress check, CI and audit exceptions (G-8, G-9, G-13)
+7. Learning notes: `rust/06` (handles and `OwnedFd`, newtypes that forbid printing, `Cell`, `regex`) and `security/04` (TOCTOU, output as an attack surface, redaction and its limits)
+
+### 16.11 ADR-008 compliance
+
+| Decision | How |
+|---|---|
+| D1 Trust zones | The project cannot supply the configuration, not even through a link |
+| D2 Bounded reader | §16.2. For the scan root only; other roots follow with their steps. |
+| D3 Budget | §16.3. One budget for all phases. |
+| D4 Sanitiser | §16.5. Stricter than required: snippets and free text are omitted. The shared rules live in `tameng-core`, which settles the question ADR-008 left open. |
+| D5 Network | §16.8. No network code; now also checked for the standard library. |
+
+### 16.12 Open points for the owner
+
+| ID | Question | Recommendation |
+|---|---|---|
+| O-12 | How to open files safely? | **`rustix`.** The only option without `unsafe` in our code, without the race, and with few dependencies. |
+| O-13 | Which engine for secret rules? | **`regex`**, for its guaranteed linear time. |
+| O-14 | Omit project text that cannot be shown safely? | **Yes**, by kind as in §16.5: names are shown, snippets not yet, values and free text never. The cost: you open the file to see the line. |
+| O-15 | Add an explicit "review incomplete" result? | **Yes.** The cost: large projects may show it more often, for example because of one file over 8 MiB. |
+| O-16 | Skip `target` and `build` only next to a build manifest? | **Yes.** The cost: stray build output elsewhere is scanned too. |
+| O-17 | Refuse a configuration inside the scan root, also the default one? | **Yes.** The cost: you cannot scan your whole home directory. |
