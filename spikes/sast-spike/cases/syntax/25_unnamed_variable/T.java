@@ -1,0 +1,1 @@
+class T { static int f(java.util.List<String> l) { int n = 0; for (String _ : l) { n++; } try { n++; } catch (Exception _) { n--; } java.util.function.Function<String, Integer> g = _ -> 1; return n; } }

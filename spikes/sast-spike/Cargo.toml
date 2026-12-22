@@ -1,0 +1,13 @@
+# THROWAWAY SAST feasibility spike for plan step P2.7.
+# Not a workspace member; removed after the results are recorded.
+[package]
+name = "sast-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+tree-sitter = "0.27.3"
+tree-sitter-java = "0.23.5"
