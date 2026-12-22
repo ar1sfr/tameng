@@ -2,8 +2,8 @@
 
 | | |
 |---|---|
-| **Status** | **Approved — v1.1** (v1.0 approved 2026-12-17; v1.1 applies the P1.7 review, approved 2026-12-19 — see §13) |
-| **Date** | 2026-12-19 |
+| **Status** | **Approved — v1.2** (v1.0 approved 2026-12-17; v1.1 applies the P1.7 review, approved 2026-12-19 ; v1.2 clarifies secret detection, approved 2026-12-22 — see §13) |
+| **Date** | 2026-12-22 |
 | **Process** | Spec-Driven Development: no implementation starts until this spec is approved |
 
 ### Requirement status legend
@@ -157,10 +157,12 @@ The source code is public and open source under Apache-2.0 from the start ([ADR-
 | ID | Requirement | Status | Source |
 |---|---|---|---|
 | FR-SEC-001 | Detect secrets (API keys, tokens, passwords, private keys, connection strings) in project files. | Derived | R3.1(c) |
-| FR-SEC-002 | Cover the configuration files commonly used in Java projects (e.g. `application.properties` / `application.yml`). | Derived | K5 |
+| FR-SEC-002 | Cover the places where secrets are commonly left: configuration files (e.g. `application.properties`, `application.yml`), environment files (`.env` and its variants), key files, and values **hardcoded in source code**. | Confirmed | K5, owner 2026-12-22 |
 | FR-SEC-003 | Secret values **never appear** in any output: terminal, logs, error messages, every report format, and AI requests. This holds in every run mode, including single-detector runs, failures and partial results. Redacted values are replaced by complete placeholders, with no partial previews ([ADR-008](../adr/0008-trust-boundaries.md) D4). | Derived | R4.2, R4.8, P1.7 F-1 |
 | FR-SEC-004 | Mitigation guidance: revoke and rotate the exposed secret, and move it to proper secret management. | Derived | R3.3 |
 | FR-SEC-005 | Secret detection also scans **git history**, because a secret deleted from current files can still be exposed there. | Confirmed | OQ-5 |
+| FR-SEC-006 | Secret detection is **independent of language and ecosystem**. It covers many kinds of secrets, not one provider, and also runs in a project whose ecosystem Tameng does not support. | Confirmed | Owner 2026-12-22 |
+| FR-SEC-007 | For a file that normally holds credentials, such as `.env`, report whether Git **tracks** it, or would add it because **no ignore rule** covers it. | Confirmed | Owner 2026-12-22 |
 
 ### 5.5 (d) Weaknesses in own source code (CODE)
 
@@ -355,3 +357,4 @@ None at the moment.
 | 1.0 | 2026-12-17 | Approved by the owner |
 | 1.1 | 2026-12-19 | Applied the P1.7 independent review ([review](../reviews/2026-12-19-codex-design-review.md), [triage](../reviews/2026-12-19-codex-review-triage.md)): FR-DEP-001 resolution status, FR-DEP-007 graph import, FR-SEC-003 scope, FR-SUP-003/004 suppression visibility and trust, FR-DB-005 missing database, FR-AI-002 wording, FR-AI-008 AI trust, §2.4 open-source status, §7 limitations, §8 note scope, AC-2/3/4 wording, §9.2 verification map, ADR-008 |
 | 1.1 (correction) | 2026-12-22 | §11.1 OQ-11 wording aligned with AC-2 as revised in v1.1 (progress review G-1). No requirement changed. |
+| 1.2 | 2026-12-22 | Owner's clarification of category (c): secrets of many kinds, in any language, including hardcoded values and environment files that are not ignored. FR-SEC-002 widened; FR-SEC-006 and FR-SEC-007 added. |

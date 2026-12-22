@@ -1070,3 +1070,20 @@ Each part ends with `scripts/check.sh` passing.
 **Known limits.** A secret that is Base64-encoded in a name is not redacted. The egress check covers the example scan until the CLI exists (P2.4). The speed was not measured (NFR-PERF-001).
 
 **Tests checked by breaking the code.** 18 protections were removed one at a time in a copy of the repository. Each time at least one test failed.
+
+---
+
+## 17. P2.4 update: three additions for the CLI
+
+| | |
+|---|---|
+| **Status** | **Approved** by the owner on 2026-12-22, with [tameng-cli](tameng-cli.md) |
+| **Plan step** | P2.4 |
+
+| Addition | Why |
+|---|---|
+| `UnavailableCheck::NotBuiltYet` | A planned detector is listed as "not run" instead of being absent (CL-3). Removed when all five detectors exist. |
+| `Incompleteness::LimitedRules` | A detector with only some of its rules must not claim to be complete (CL-3). Removed in P4.4. |
+| `Sanitiser::argument(&OsStr) -> SafeText` | A command-line argument can be a file name that the shell took from the project (tameng-cli §7) |
+
+The traits, the walk, the ranking and the runner do not change.

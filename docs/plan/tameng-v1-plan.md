@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Approved — v1.4** (v1.0 2026-12-17; v1.1 adds R-6, 2026-12-18; v1.2 applies the P1.7 review, 2026-12-19; v1.3 changes the P2 execution order, 2026-12-21; v1.4 assigns the findings of the [progress review](../reviews/2026-12-22-codex-progress-review-triage.md), 2026-12-22) |
+| **Status** | **Approved — v1.5** (v1.0 2026-12-17; v1.1 adds R-6, 2026-12-18; v1.2 applies the P1.7 review, 2026-12-19; v1.3 changes the P2 execution order, 2026-12-21; v1.4 assigns the findings of the [progress review](../reviews/2026-12-22-codex-progress-review-triage.md), 2026-12-22; v1.5 follows spec v1.2 and moves `--format` to P5.3, 2026-12-22) |
 | **Date** | 2026-12-22 |
 | **Implements** | [Requirements Specification v1](../spec/tameng-v1-spec.md) |
 | **Language** | Rust — [ADR-001](../adr/0001-implementation-language-rust.md) |
@@ -39,7 +39,7 @@ Some design documents must also settle specific topics raised by the P1.7 review
 | `tameng-core` (P2.2) | The **ranking contract**: deterministic ordering across categories; severity normalisation; the roles of KEV, EPSS, scope and confidence; unknown values and ties; the difference between "not in KEV" and "no CVE to look up" (F-16). Initial budget values (ADR-008 D3). |
 | `tameng-deps` (P4.2) | Package identity, alias de-duplication, OSV range evaluation, one shared Maven version comparator, nearest-fix selection across multiple ranges, the controlling dependency or BOM, and how a major-version upgrade is classified, with an "unknown" class (F-15). |
 | `tameng-deps` (P4.3) | Which effective Maven inputs are inspected; a user-owned allowlist of trusted repositories; versioned typosquatting rules with accepted and rejected name pairs; treatment of private namespaces (F-14). |
-| `tameng-secrets` (P4.4) | Git scope: refs (default: all local branches and tags), shallow clones, submodules, commit messages, binary and large blobs; reporting of skipped content; commit-aware locations (F-11). |
+| `tameng-secrets` (P4.4) | Git scope: refs (default: all local branches and tags), shallow clones, submodules, commit messages, binary and large blobs; reporting of skipped content; commit-aware locations (F-11). Spec v1.2: the list of secret kinds and how each is recognised (fixed shape, name of the setting, or randomness); what separates a real value from a reference or placeholder; `.env` files that are tracked or not ignored; fixtures in more than one language. |
 | `tameng-sast` (P4.5, P4.6) | The analysis contract per rule: supported Java syntax (JDK 21 and 25) and framework APIs; when Tameng reports a pattern, a verified flow or a limitation; name and type resolution; sources, sinks and sanitisers; how far analysis goes across methods and files (F-17). |
 
 The progress review of 2026-12-22 ([triage](../reviews/2026-12-22-codex-progress-review-triage.md)) adds these:
@@ -190,7 +190,7 @@ Releases are published on GitHub with SHA-256 checksums (NFR-DIST-001, NFR-DIST-
 | P2.1 | Workspace, crate skeletons, CI checks (build, test, clippy, fmt, audit, deny, HTTP-crate confinement per ADR-008 D5); `LICENSE` and licence policy per ADR-002. Includes a **release-build spike**: a throwaway binary linking bundled SQLite, tree-sitter-java, rustls and Typst with embedded fonts, producing a real PDF; built for both targets, run on Linux/WSL2 and on macOS Apple Silicon; static linkage checked; binary size and build time recorded (F-18) — *done 2026-12-19 ([spike results](../design/spike-results.md))* | NFR-SELF-001, NFR-PRIV-002, NFR-DIST-001, NFR-PLAT-001 |
 | P2.2 | Finding model, severity, priority (with the **ranking contract**, F-16) and user configuration in `tameng-core` ([design](../design/tameng-core.md), approved 2026-12-21) — *done 2026-12-21* | FR-GEN-004, FR-GEN-005 |
 | P2.3 | `Ecosystem` and `Detector` traits; project detection ([design](../design/tameng-core.md) §15, approved 2026-12-21) — *done 2026-12-22* | NFR-EXT-001, FR-GEN-003 |
-| P2.4 | CLI: scan the whole project, run a single detector, select output formats. Includes the **first end-to-end slice** (G-19): one simple secret rule, shared with the sanitiser of P2.6, with terminal output. The full secrets module stays in P4.4. | FR-GEN-001, FR-GEN-002, FR-REP-006, part of FR-SEC-001 |
+| P2.4 | CLI: scan the whole project, run a single detector. Includes the **first end-to-end slice** (G-19): one simple secret rule, shared with the sanitiser of P2.6, with terminal output. The full secrets module stays in P4.4. *Design ([CLI](../design/tameng-cli.md), [secrets](../design/tameng-secrets.md)), approved 2026-12-22.* Selecting output formats moved to P5.3 (CL-6). | FR-GEN-001, FR-GEN-002, part of FR-SEC-001 |
 | P2.5 | Synthetic vulnerable Java/Maven fixture projects (no office data), with a machine-readable answer key, false-positive traps (ADR-006 D2), secret canaries and hostile inputs (ADR-008) ([design](../design/fixtures.md), approved 2026-12-22) — *done 2026-12-22*. Starts from an approved answer-key schema (G-1) and covers the cases of G-2 to G-7 | NFR-REPO-001, AC-2 |
 | P2.6 | Trust-boundary foundations in `tameng-core` ([design §16](../design/tameng-core.md), approved 2026-12-22 — *done, closed by the owner 2026-12-22*; ADR-008): trust zones in configuration loading, bounded file reader, scan budget, output sanitiser with secret redaction, canary-test harness, egress test harness. Also **corrects P2.2 and P2.3**: G-2 to G-9, duplicate findings (G-12), CI targets and audit exceptions (G-13) | NFR-PRIV-001, NFR-SELF-001, FR-SEC-003, FR-GEN-003 |
 | P2.7 | **SAST feasibility spike** (throwaway code): one stage-1 pattern rule and one stage-2 source-to-sink flow on synthetic fixtures, using tree-sitter-java, on JDK 21 and JDK 25 syntax. The findings feed the `tameng-sast` design document and its ADR-1xx (F-17) | FR-CODE-001 |
@@ -212,7 +212,7 @@ Each module starts with its ADR-1xx (build-own vs integrate) and its design docu
 | P4.1 | Java/Maven `Ecosystem`: `pom.xml` parsing, offline resolver, resolution status, graph import and compare (ADR-005 and its amendment) | FR-DEP-001, FR-DEP-003, FR-DEP-007 |
 | P4.2 | (a) Dependency vulnerabilities: matching, dependency path, medium-depth explanation, nearest fix | FR-DEP-002 … FR-DEP-006 |
 | P4.3 | (b) Known-malicious packages, typosquatting heuristic (popular-package list generated from deps.dev, ADR-004 D5), insecure repository configuration | FR-MAL-001 … FR-MAL-004 |
-| P4.4 | (c) Secrets in current files and git history, masking, guidance | FR-SEC-001 … FR-SEC-005 |
+| P4.4 | (c) Secrets in current files and git history, masking, guidance. Many kinds of secrets in any language, hardcoded values, environment files and their ignore status | FR-SEC-001 … FR-SEC-007 |
 | P4.5 | (d) Stage 1, pattern-based: weak crypto/TLS, XXE, insecure deserialization | FR-CODE-001 … FR-CODE-004 |
 | P4.6 | (d) Stage 2, data-flow: SQL/JPQL injection, command injection, path traversal, SSRF | FR-CODE-001 … FR-CODE-004 |
 
