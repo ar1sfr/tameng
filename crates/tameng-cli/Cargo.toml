@@ -12,7 +12,13 @@ name = "tameng"
 path = "src/main.rs"
 
 [dependencies]
-# Internal dependencies are added when first used; scripts/check.sh enforces their direction.
+clap.workspace = true
+tameng-core.workspace = true
+tameng-secrets.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tameng-fixtures.workspace = true
 
 [lints]
 workspace = true

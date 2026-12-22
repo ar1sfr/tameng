@@ -94,6 +94,8 @@ pub enum UnavailableCheck {
     NoUsableGraph,
     /// Every ecosystem that found manifests failed to resolve them.
     DependencyResolutionFailed,
+    /// The check is planned, but does not exist yet (design §17).
+    NotBuiltYet,
     /// The local vulnerability database cannot be used.
     Database(UnavailableReason),
 }
@@ -270,6 +272,10 @@ impl<'a> ScanContext<'a> {
     }
 }
 
+/// What keeping one secret costs besides its own bytes, roughly. Without it,
+/// millions of tiny secrets would seem to cost almost nothing.
+const SECRET_OVERHEAD_BYTES: u64 = 64;
+
 /// Collects the findings of all detectors in one scan (design §15.7). It
 /// enforces `max_findings` and `max_evidence_bytes` while detectors run, and
 /// merges findings with the same key (design §16.7).
@@ -278,6 +284,8 @@ pub struct FindingSink {
     findings: Vec<Finding>,
     by_key: HashMap<FindingKey, usize>,
     secrets: BTreeSet<SecretValue>,
+    secret_bytes: u64,
+    secrets_dropped: u64,
     max_findings: u64,
     max_evidence_bytes: u64,
     evidence_bytes: u64,
@@ -293,6 +301,8 @@ impl FindingSink {
             findings: Vec::new(),
             by_key: HashMap::new(),
             secrets: BTreeSet::new(),
+            secret_bytes: 0,
+            secrets_dropped: 0,
             max_findings: limits.max_findings,
             max_evidence_bytes: limits.max_evidence_bytes,
             evidence_bytes: 0,
@@ -345,7 +355,24 @@ impl FindingSink {
 
     /// Registers a secret value, so that the sanitiser removes it from every
     /// output. Call this for every secret, even if its finding was dropped.
+    ///
+    /// All of them together may take up `max_evidence_bytes`. Beyond that they
+    /// are not kept, and the running detector becomes partial. The rules of the
+    /// sanitiser still redact every secret with a known shape.
     pub fn register_secret(&mut self, secret: SecretValue) {
+        if self.secrets.contains(&secret) {
+            return;
+        }
+        let size = u64::try_from(secret.as_bytes().len()).unwrap_or(u64::MAX);
+        let bytes = self
+            .secret_bytes
+            .saturating_add(size)
+            .saturating_add(SECRET_OVERHEAD_BYTES);
+        if bytes > self.max_evidence_bytes {
+            self.secrets_dropped += 1;
+            return;
+        }
+        self.secret_bytes = bytes;
         self.secrets.insert(secret);
     }
 
@@ -667,10 +694,14 @@ fn run_one(
     }
 
     let dropped_before = sink.dropped();
+    let secrets_dropped_before = sink.secrets_dropped;
     let result = detector.run(ctx, sink);
     reasons.extend(ctx.env().usage().take_skipped());
     if sink.dropped() > dropped_before {
         reasons.extend(sink.limits_reached());
+    }
+    if sink.secrets_dropped > secrets_dropped_before {
+        reasons.push(Incompleteness::LimitReached(BudgetLimit::EvidenceBytes));
     }
     match result {
         Ok(RunStatus::Complete) => partial(reasons),
@@ -1199,5 +1230,44 @@ mod tests {
             assert_no_canary(shown.as_bytes(), &scene.canaries);
             assert_no_canary(format!("{outcome:?} {root:?}").as_bytes(), &scene.canaries);
         }
+    }
+
+    #[test]
+    fn registered_secrets_are_limited_and_the_run_becomes_partial() {
+        let mut f = fixture("secret-limit", true);
+        f.config.budget.max_evidence_bytes = 200;
+        let secrets = ["one-secret", "one-secret", "two-secret", "three-secret"]
+            .map(|s| SecretValue::new(SecretKind::new("x"), s.as_bytes()));
+        let mut sink = FindingSink::new(&f.config.budget);
+        for secret in secrets {
+            sink.register_secret(secret);
+        }
+        // The repeated one is free; two fit, the third does not.
+        assert_eq!((sink.secrets.len(), sink.secrets_dropped), (2, 1));
+
+        struct Greedy;
+        impl Detector for Greedy {
+            fn id(&self) -> DetectorId {
+                DetectorId::new("greedy")
+            }
+            fn needs(&self) -> Needs {
+                Needs::NOTHING
+            }
+            fn run(
+                &self,
+                _: &ScanContext<'_>,
+                sink: &mut FindingSink,
+            ) -> Result<RunStatus, DetectorError> {
+                sink.register_secret(SecretValue::new(SecretKind::new("x"), &[b'x'; 500]));
+                Ok(RunStatus::Complete)
+            }
+        }
+        let env = ScanEnv::new(&f.root, &f.config);
+        let outcome = run_scan(&env, &[], &[&Greedy], Selection::All).unwrap();
+        assert!(matches!(
+            &outcome.runs[0].status,
+            DetectorRunStatus::Partial { reasons }
+                if *reasons == [Incompleteness::LimitReached(BudgetLimit::EvidenceBytes)]
+        ));
     }
 }

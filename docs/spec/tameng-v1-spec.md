@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| **Status** | **Approved — v1.2** (v1.0 approved 2026-12-17; v1.1 applies the P1.7 review, approved 2026-12-19 ; v1.2 clarifies secret detection, approved 2026-12-22 — see §13) |
+| **Status** | **Approved — v1.2** (v1.0 approved 2026-12-17; v1.1 applies the P1.7 review, approved 2026-12-19; v1.2 clarifies secret detection, approved 2026-12-22 — see §13) |
 | **Date** | 2026-12-22 |
 | **Process** | Spec-Driven Development: no implementation starts until this spec is approved |
 

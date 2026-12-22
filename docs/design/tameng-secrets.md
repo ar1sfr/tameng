@@ -35,7 +35,7 @@ The secret part has no fixed beginning, so it cannot be recognised by its shape 
 
 | Field | Value |
 |---|---|
-| Rule | `secrets-aws-access-key` |
+| Rule | `secrets.aws-access-key` |
 | Severity | High, as in the answer key |
 | Confidence | High if the ID stands alone; low if a letter or digit touches it, for example inside a longer code |
 | Scope | Production everywhere: a real key in a test file is still a real key (tameng-core §4.4) |
@@ -62,7 +62,7 @@ For each file of the inventory:
 At the end it returns `Partial { LimitedRules }`: most rules do not exist yet (CL-3).
 
 - The finding's key is made of the rule, the path and the line. It contains no part of the secret (tameng-core §3.5). Two keys on one line become one finding.
-- The evidence is a source snippet, which no output can show. The terminal prints the kind of the secret instead.
+- The finding carries no evidence text at all, not even a snippet that no output can show. The terminal names the kind of the secret instead.
 - The search works on bytes, so a file does not have to be UTF-8.
 - When a limit is reached, it still registers the matches of the current file, then stops.
 
@@ -88,4 +88,4 @@ At the end it returns `Partial { LimitedRules }`: most rules do not exist yet (C
 
 **Learning notes:** `docs/learning/security/05` (what makes a string a secret, false positives and negatives, why rotation comes before deletion) and `docs/learning/rust/07`.
 
-Open points: CL-3 and CL-4 in [tameng-cli §12](tameng-cli.md).
+Open points: CL-3 and CL-4 in [tameng-cli §13](tameng-cli.md).

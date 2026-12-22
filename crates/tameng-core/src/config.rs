@@ -13,14 +13,12 @@ use std::ffi::OsString;
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{ErrorKind, Read};
 use std::ops::Range;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use toml::de::{DeTable, DeValue};
 
-use crate::sanitise::neutralise;
-use crate::{BudgetLimits, ScanRoot};
+use crate::{BudgetLimits, Sanitiser, ScanRoot, SecretRules};
 
 /// The largest configuration file Tameng reads.
 pub const MAX_CONFIG_BYTES: u64 = 64 * 1024;
@@ -245,9 +243,15 @@ pub enum ConfigError {
     },
 }
 
-/// A path in a message, without characters that control a terminal.
+/// A path in a message. It comes from the user, but a shell may have filled in
+/// a file name from a project (tameng-cli design §7).
 fn shown(path: &Path) -> String {
-    neutralise(path.as_os_str().as_bytes())
+    match SecretRules::new() {
+        Ok(rules) => Sanitiser::new(rules, [])
+            .argument(path.as_os_str())
+            .to_string(),
+        Err(_) => "<not shown>".to_owned(),
+    }
 }
 
 /// Loads the user configuration (design §6.3, §16.4).
@@ -682,6 +686,16 @@ mod tests {
                 assert!(!format!("{error} {error:?}").contains("CANARY"), "{error}");
             }
         }
+    }
+
+    /// `--config *` can be a file name from a project.
+    #[test]
+    fn a_secret_in_the_path_is_redacted() {
+        let canary = tameng_fixtures::Canary::new(tameng_fixtures::CanaryKind::GithubToken, 1);
+        let error = ConfigError::NotFound {
+            path: PathBuf::from(canary.value()),
+        };
+        assert!(error.to_string().ends_with("[REDACTED:github-token]"));
     }
 
     #[test]

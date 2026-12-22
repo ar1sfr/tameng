@@ -1,10 +1,12 @@
 //! The output sanitiser (ADR-008 D4, design §16.5): the only way to turn text
 //! from the project or from downloaded data into something that can be shown.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
+use std::ffi::OsStr;
 use std::fmt;
 use std::fmt::Write as _;
-use std::ops::Range;
+use std::ops::{Bound, Range};
+use std::os::unix::ffi::OsStrExt;
 
 use crate::{
     PackageRef, ProjectPath, SecretKind, SecretRules, SecretValue, UntrustedText, UntrustedUrl,
@@ -34,6 +36,10 @@ impl fmt::Display for SafeText {
 /// every `test` or `admin` would destroy the output.
 const MIN_KNOWN_BYTES: usize = 8;
 
+/// This many bytes from the start of a known secret are redacted even if the
+/// rest is missing.
+const PARTIAL_BYTES: usize = 16;
+
 /// The longest text that is shown, in characters.
 const MAX_SHOWN_CHARS: usize = 300;
 
@@ -45,9 +51,9 @@ const DISGUISED: &str = "[REDACTED:disguised-secret]";
 #[derive(Clone)]
 pub struct Sanitiser {
     rules: SecretRules,
-    /// Known secrets by their first bytes, so that a search looks at each
-    /// position of the text once.
-    known: HashMap<[u8; MIN_KNOWN_BYTES], Vec<(Vec<u8>, SecretKind)>>,
+    /// Known secrets, sorted, so that a search stays fast however many there
+    /// are and however similar they look: a project can hold millions.
+    known: BTreeMap<Vec<u8>, SecretKind>,
 }
 
 impl fmt::Debug for Sanitiser {
@@ -61,7 +67,7 @@ impl Sanitiser {
     pub fn new<'s>(rules: SecretRules, known: impl IntoIterator<Item = &'s SecretValue>) -> Self {
         let mut sanitiser = Self {
             rules,
-            known: HashMap::new(),
+            known: BTreeMap::new(),
         };
         for secret in known {
             // Line by line: a key block may be shown with other line breaks.
@@ -78,17 +84,48 @@ impl Sanitiser {
     }
 
     fn learn(&mut self, value: Vec<u8>, kind: SecretKind) {
-        if let Some(start) = value.first_chunk::<MIN_KNOWN_BYTES>() {
-            let same_start = self.known.entry(*start).or_default();
-            if !same_start.iter().any(|(v, _)| *v == value) {
-                same_start.push((value, kind));
+        if value.len() >= MIN_KNOWN_BYTES {
+            self.known.entry(value).or_insert(kind);
+        }
+    }
+
+    /// How much of the start of `text` is a known secret, or a long part of one.
+    fn known_at_start(&self, text: &[u8]) -> Option<(usize, SecretKind)> {
+        // A secret that was cut off sorts directly before the whole secret.
+        let after = (Bound::Excluded(text), Bound::Unbounded);
+        if let Some((value, kind)) = self.known.range::<[u8], _>(after).next() {
+            let common = common_length(value, text);
+            if common >= PARTIAL_BYTES {
+                return Some((common, *kind));
             }
         }
+        let mut probe = text;
+        while probe.len() >= MIN_KNOWN_BYTES {
+            // Every beginning of `probe` sorts before `probe`. If the nearest
+            // entry is not one, a shorter one can only lie within the part that
+            // both have in common.
+            let upto = (Bound::Unbounded, Bound::Included(probe));
+            let (value, kind) = self.known.range::<[u8], _>(upto).next_back()?;
+            let common = common_length(value, probe);
+            // A long beginning of a secret counts as the secret. This also ends
+            // the loop after a few rounds, whatever the project contains.
+            if common == value.len() || common >= PARTIAL_BYTES {
+                return Some((common, *kind));
+            }
+            probe = probe.get(..common)?;
+        }
+        None
     }
 
     /// A path in the project.
     pub fn path(&self, path: &ProjectPath) -> SafeText {
         self.clean(path.as_bytes())
+    }
+
+    /// A command-line argument. The user started the program, but a shell fills
+    /// in `*` with file names from the project (tameng-cli design §7).
+    pub fn argument(&self, argument: &OsStr) -> SafeText {
+        self.clean(argument.as_bytes())
     }
 
     /// A package as `name:version`.
@@ -138,12 +175,10 @@ impl Sanitiser {
         let by_rule = self.rules.find(text).into_iter().map(|m| (m.range, m.kind));
         let mut found: Vec<(Range<usize>, SecretKind)> = by_rule.collect();
         if !self.known.is_empty() {
-            for (start, window) in text.windows(MIN_KNOWN_BYTES).enumerate() {
+            for start in 0..text.len() {
                 let rest = text.get(start..).unwrap_or_default();
-                for (value, kind) in self.known.get(window).into_iter().flatten() {
-                    if rest.starts_with(value) {
-                        found.push((start..start + value.len(), *kind));
-                    }
+                if let Some((length, kind)) = self.known_at_start(rest) {
+                    found.push((start..start + length, kind));
                 }
             }
         }
@@ -157,6 +192,11 @@ impl Sanitiser {
         }
         merged
     }
+}
+
+/// How many bytes two texts have in common at the start.
+fn common_length(a: &[u8], b: &[u8]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
 }
 
 /// Encodes everything but the characters a URL never needs to encode.
@@ -291,6 +331,70 @@ mod tests {
         let line = value.lines().nth(2).unwrap();
         let shown = with_known(&known).text(&UntrustedText::new(line));
         assert_eq!(shown.as_str(), "[REDACTED:private-key]");
+    }
+
+    /// A search that compared every secret with every other took 6 seconds for
+    /// 40,000 of them, and would take hours here.
+    #[test]
+    fn many_similar_secrets_do_not_stall_the_output() {
+        let known: Vec<SecretValue> = (0..300_000)
+            .map(|i| SecretValue::new(SecretKind::new("x"), format!("aaaaaaaa{i:07}").as_bytes()))
+            .collect();
+        let shown =
+            with_known(&known).path(&path(format!("{}0000042b", "a".repeat(200)).as_bytes()));
+        assert_eq!(shown.as_str(), format!("{}[REDACTED:x]b", "a".repeat(192)));
+    }
+
+    #[test]
+    fn the_longest_of_several_known_secrets_is_redacted() {
+        let known = ["12345678", "1234567890", "1234567890zz", "123456789x"]
+            .map(|v| SecretValue::new(SecretKind::new("x"), v.as_bytes()));
+        let sanitiser = with_known(&known);
+        for (text, shown) in [
+            ("a1234567890zy", "a[REDACTED:x]zy"),
+            ("1234567890zz.", "[REDACTED:x]."),
+            ("123456789w", "[REDACTED:x]9w"),
+            ("1234567", "1234567"),
+        ] {
+            assert_eq!(sanitiser.text(&UntrustedText::new(text)).as_str(), shown);
+        }
+    }
+
+    #[test]
+    fn a_long_part_of_a_known_secret_is_redacted() {
+        let known = [SecretValue::new(
+            SecretKind::new("x"),
+            b"correct-horse-battery-staple",
+        )];
+        let shown = with_known(&known).text(&UntrustedText::new("a/correct-horse-batt.txt"));
+        assert_eq!(shown.as_str(), "a/[REDACTED:x].txt");
+    }
+
+    /// Secrets that are beginnings of each other, in a path full of them.
+    #[test]
+    fn nested_secrets_do_not_stall_the_output() {
+        let known: Vec<SecretValue> = (8..3000)
+            .map(|n| {
+                SecretValue::new(
+                    SecretKind::new("x"),
+                    format!("{}0", "a".repeat(n)).as_bytes(),
+                )
+            })
+            .collect();
+        let sanitiser = with_known(&known);
+        let start = std::time::Instant::now();
+        for _ in 0..5 {
+            sanitiser.path(&path("a".repeat(4000).as_bytes()));
+        }
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn arguments_are_cleaned_like_names() {
+        let value = Canary::new(CanaryKind::GithubToken, 1).value();
+        let shown = |a: &[u8]| with_known(&[]).argument(OsStr::from_bytes(a)).to_string();
+        assert_eq!(shown(value.as_bytes()), "[REDACTED:github-token]");
+        assert_eq!(shown(b"a\x1b[31m\xff"), "a\\u{1b}[31m\\xFF");
     }
 
     #[test]

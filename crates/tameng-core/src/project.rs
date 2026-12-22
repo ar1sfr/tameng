@@ -86,6 +86,8 @@ pub enum Incompleteness {
         /// How many.
         count: u64,
     },
+    /// The detector does not have all of its planned rules yet (design §17).
+    LimitedRules,
     /// The walk was incomplete, so files or build manifests may be missing.
     ProjectDetection,
     /// A dependency graph is partial, or an ecosystem failed to resolve.

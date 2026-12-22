@@ -19,7 +19,12 @@ publish = false
 rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
 # Linear-time matching for the secret rules, on bytes (design §16.5, O-13). No Unicode tables.
 regex = { version = "1.13.2", default-features = false, features = ["perf", "std"] }
+# Arguments. No colour and no `error-context`: with it, error messages repeat the
+# argument, raw escape sequences included (docs/design/tameng-cli.md §7).
+clap = { version = "4.6.10", default-features = false, features = ["derive", "help", "std", "usage"] }
+tameng-core = { path = "crates/tameng-core" }
 tameng-fixtures = { path = "crates/tameng-fixtures" }
+tameng-secrets = { path = "crates/tameng-secrets" }
 thiserror = "2.0.21"
 # Parsing only: no serde, no TOML writer (docs/design/tameng-core.md §13).
 toml = { version = "1.2.3", default-features = false, features = ["parse", "std"] }

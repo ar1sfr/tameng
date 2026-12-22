@@ -9,7 +9,7 @@ Tameng ("shield" in Indonesian) is a local, privacy-first security scanner for s
 
 Everything runs on your machine. No project data leaves it, except through an optional, opt-in AI feature.
 
-**Status: pre-alpha. Nothing is usable yet.** Development follows a spec-driven process. See [`docs/`](docs/):
+**Status: pre-alpha.** So far, `tameng scan` finds one kind of secret (AWS access key IDs) and says that the other checks are missing. Development follows a spec-driven process. See [`docs/`](docs/):
 
 - [Requirements specification](docs/spec/tameng-v1-spec.md)
 - [Implementation plan](docs/plan/tameng-v1-plan.md)

@@ -1087,3 +1087,14 @@ Each part ends with `scripts/check.sh` passing.
 | `Sanitiser::argument(&OsStr) -> SafeText` | A command-line argument can be a file name that the shell took from the project (tameng-cli §7) |
 
 The traits, the walk, the ranking and the runner do not change.
+
+### 17.1 Refinements made during implementation (2026-12-22)
+
+The first real detector showed a weakness in the sanitiser of P2.6 (NFR-SELF-001).
+
+| # | Before | Now | Why |
+|---|---|---|---|
+| 1 | Known secrets with the same beginning were compared one by one | A sorted map, searched for the nearest entry | 40,000 similar secrets took 6.4 s, and the time grew with the square: one 8 MB file could stall Tameng for about 20 minutes. Now under 2 s for several such files. |
+| 2 | Registered secrets had no limit | Together at most `max_evidence_bytes`; beyond that the detector is partial | A hostile project could fill the memory |
+| 3 | Only a complete known secret was redacted | Its first 16 bytes or more are enough | A cut-off secret is still a leak; this also bounds the search |
+| 4 | Configuration errors cleaned the path of control characters only | They use `Sanitiser::argument`, which also redacts | `--config *` can be a file name from a project |

@@ -32,7 +32,7 @@ The score maps to qualitative bands, which are the same in CVSS v3.x and v4.0:
 - A score of 0.0 ("None") is shown as **Low**, so a finding is never hidden by its score.
 - **Unknown is ranked like Medium**, not like Low. "We don't know" is not "it's fine". This is principle 3 of the design: *unknown is not good news*.
 
-For secrets, code weaknesses and configuration issues there is no CVE and no CVSS. Their severity is fixed per rule in Tameng's rule catalogue. For example, a cloud access key is Critical, because whoever finds it can act with its permissions.
+For secrets, code weaknesses and configuration issues there is no CVE and no CVSS. Their severity is fixed per rule in Tameng's rule catalogue. For example, a private key is Critical, because whoever finds it can use it at once. An AWS access key ID is High: it also needs its secret access key, which is often nearby.
 
 ## 2. Evidence of exploitation
 

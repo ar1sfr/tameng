@@ -166,7 +166,21 @@ Tests set their own configuration directory, so they never read the developer's 
 
 **Rust concepts** (`docs/learning/rust/07`): derive macros, `ExitCode`, writing to `io::Write` and why `println!` can panic, trait objects in a registry, integration tests of a program.
 
-## 12. Open points for the owner
+## 12. Refinements made during implementation (2026-12-22)
+
+| # | Design | Implemented | Why |
+|---|---|---|---|
+| 1 | One line for rule, confidence and CWE | One line each, and a "Project" section with the number of files and build files | Easier to read; shows what was looked at |
+| 2 | Rule `secrets-aws-access-key` | `secrets.aws-access-key` | The form that `tameng-core` already defines for rules |
+| 3 | — | Dropped findings are shown as "at least N" | A check stops at the limit, so the exact number is unknown |
+| 4 | — | The program's own name in help texts is fixed | Whoever starts a program can choose it |
+| 5 | The egress check runs the example | It runs `tameng scan`, and requires exit code 1 | A scan that did nothing would also open no socket |
+
+**Known limit.** `formats = ["html"]` in the configuration equals the default, so the note that reports are not available does not appear for it.
+
+**Tests checked by breaking the code.** 16 protections were removed one at a time in a copy of the repository. 15 were caught at once. The other one, passing the secrets of the scan to the sanitiser, had no test; it has one now.
+
+## 13. Open points for the owner
 
 | ID | Question | Recommendation |
 |---|---|---|
