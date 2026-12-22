@@ -76,6 +76,8 @@ pub enum GraphError {
 pub struct DependencyGraph {
     ecosystem: EcosystemId,
     root_manifest: ProjectPath,
+    /// Other manifests whose dependencies are in this graph.
+    modules: Vec<ProjectPath>,
     nodes: Vec<DependencyNode>,
     gaps: Vec<ResolutionGap>,
 }
@@ -86,6 +88,7 @@ impl DependencyGraph {
         Self {
             ecosystem,
             root_manifest,
+            modules: Vec::new(),
             nodes: Vec::new(),
             gaps: Vec::new(),
         }
@@ -122,6 +125,18 @@ impl DependencyGraph {
             parent,
         });
         Ok(id)
+    }
+
+    /// States that the dependencies declared in this manifest are in the graph
+    /// too, for example those of a Maven module. A manifest that no graph covers
+    /// makes the scan incomplete (design §16.6).
+    pub fn add_module(&mut self, manifest: ProjectPath) {
+        self.modules.push(manifest);
+    }
+
+    /// Every manifest this graph covers, starting with the root manifest.
+    pub fn manifests(&self) -> impl Iterator<Item = &ProjectPath> {
+        std::iter::once(&self.root_manifest).chain(&self.modules)
     }
 
     /// Records a gap; the graph becomes partial.

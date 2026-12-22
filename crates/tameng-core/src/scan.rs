@@ -6,15 +6,16 @@
 //! status, and a failed, unavailable or partial detector is never presented as
 //! "no findings" (design principle 3).
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::ops::ControlFlow;
 
+use crate::budget::Usage;
 use crate::{
-    BudgetLimit, Completeness, Config, DependencyGraph, EcosystemId, Finding, FindingKey,
-    Incompleteness, ProjectInventory, ProjectPath, ScanRoot, UnavailableReason, detect_projects,
-    rank,
+    BudgetLimit, BudgetLimits, Completeness, Config, DependencyGraph, EcosystemId, FileContent,
+    Finding, FindingKey, Incompleteness, ProjectInventory, ProjectPath, ReadError, ScanRoot,
+    SecretValue, UnavailableReason, detect_projects, rank,
 };
 
 /// The user-facing name of a detector, e.g. `secrets` (design §15.4, O-10).
@@ -50,9 +51,14 @@ impl fmt::Display for DetectorId {
     }
 }
 
-/// What a detector needs before it can run.
+/// What a detector needs before it can run. The two needs are independent.
+///
+/// Every detector looks at the files of the project, so an incomplete walk makes
+/// every detector partial, whatever it needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Needs {
+    /// It checks build manifests, so there must be at least one.
+    pub manifests: bool,
     /// It reads dependency graphs, so phase 2 must run.
     pub dependency_graph: bool,
 }
@@ -60,10 +66,17 @@ pub struct Needs {
 impl Needs {
     /// Needs nothing beyond the scan root.
     pub const NOTHING: Needs = Needs {
+        manifests: false,
         dependency_graph: false,
     };
-    /// Needs dependency graphs.
+    /// Needs build manifests, but no dependency graph.
+    pub const MANIFESTS: Needs = Needs {
+        manifests: true,
+        dependency_graph: false,
+    };
+    /// Needs dependency graphs, and so the manifests they are built from.
     pub const DEPENDENCY_GRAPH: Needs = Needs {
+        manifests: true,
         dependency_graph: true,
     };
 }
@@ -72,8 +85,13 @@ impl Needs {
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnavailableCheck {
-    /// No build manifest of a supported ecosystem was found.
+    /// The whole project was looked at, and it has no build manifest of a
+    /// supported ecosystem.
     NoSupportedProject,
+    /// No build manifest was found, but not everything was looked at.
+    DiscoveryIncomplete,
+    /// There are build manifests, but no dependency graph came out of them.
+    NoUsableGraph,
     /// Every ecosystem that found manifests failed to resolve them.
     DependencyResolutionFailed,
     /// The local vulnerability database cannot be used.
@@ -107,9 +125,9 @@ pub enum DetectorError {
     Io {
         /// The file.
         path: ProjectPath,
-        /// The cause.
-        #[source]
-        source: io::Error,
+        /// The kind of the cause. Not the original error: its text may contain
+        /// a path.
+        kind: io::ErrorKind,
     },
     /// A bug or an impossible state inside the detector. Tameng's own text only.
     #[error("internal error in a detector: {0}")]
@@ -125,9 +143,9 @@ pub enum EcosystemError {
     Io {
         /// The file.
         path: ProjectPath,
-        /// The cause.
-        #[source]
-        source: io::Error,
+        /// The kind of the cause. Not the original error: its text may contain
+        /// a path.
+        kind: io::ErrorKind,
     },
     /// A bug or an impossible state inside the ecosystem. Tameng's own text only.
     #[error("internal error while resolving dependencies: {0}")]
@@ -171,18 +189,36 @@ pub trait Ecosystem {
     ) -> Result<Vec<DependencyGraph>, EcosystemError>;
 }
 
-/// What every phase may use. Plan step P2.6 adds the bounded reader and the
-/// budget here, without changing the trait signatures.
-#[derive(Debug, Clone, Copy)]
+/// What every phase may use: the scan root, the configuration, and the bounded
+/// reader with its budget. Create a new one for each scan, because it counts
+/// what the scan has used.
+#[derive(Debug)]
 pub struct ScanEnv<'a> {
     root: &'a ScanRoot,
     config: &'a Config,
+    usage: Usage,
 }
 
 impl<'a> ScanEnv<'a> {
     /// Creates the environment.
     pub fn new(root: &'a ScanRoot, config: &'a Config) -> Self {
-        Self { root, config }
+        Self {
+            root,
+            config,
+            usage: Usage::default(),
+        }
+    }
+
+    /// Reads a project file, within the budget and without following links
+    /// (design §16.2). A file that is not read is recorded automatically and
+    /// makes the running detector partial, so the caller may simply go on with
+    /// the next file.
+    pub fn read(&self, path: &ProjectPath) -> Result<FileContent, ReadError> {
+        crate::reader::read(self.root, &self.config.budget, &self.usage, path)
+    }
+
+    pub(crate) fn usage(&self) -> &Usage {
+        &self.usage
     }
 
     /// The scan root.
@@ -235,48 +271,103 @@ impl<'a> ScanContext<'a> {
 }
 
 /// Collects the findings of all detectors in one scan (design §15.7). It
-/// enforces the finding limit (§7) while detectors run, and ignores a finding
-/// whose key was already seen.
+/// enforces `max_findings` and `max_evidence_bytes` while detectors run, and
+/// merges findings with the same key (design §16.7).
 #[derive(Debug)]
 pub struct FindingSink {
     findings: Vec<Finding>,
-    keys: HashSet<FindingKey>,
-    limit: u64,
+    by_key: HashMap<FindingKey, usize>,
+    secrets: BTreeSet<SecretValue>,
+    max_findings: u64,
+    max_evidence_bytes: u64,
+    evidence_bytes: u64,
+    evidence_full: bool,
     duplicates: u64,
     dropped: u64,
 }
 
 impl FindingSink {
-    /// A sink that accepts at most `limit` findings.
-    pub fn new(limit: u64) -> Self {
+    /// A sink with the limits of a scan.
+    pub fn new(limits: &BudgetLimits) -> Self {
         Self {
             findings: Vec::new(),
-            keys: HashSet::new(),
-            limit,
+            by_key: HashMap::new(),
+            secrets: BTreeSet::new(),
+            max_findings: limits.max_findings,
+            max_evidence_bytes: limits.max_evidence_bytes,
+            evidence_bytes: 0,
+            evidence_full: false,
             duplicates: 0,
             dropped: 0,
         }
     }
 
-    /// Adds a finding. Returns `Break` when the limit has been reached: the
-    /// finding was dropped, and the detector should stop.
+    /// Adds a finding, or merges it into the one with the same key. Returns
+    /// `Break` when a limit has been reached: the finding was dropped, and the
+    /// detector should stop.
     pub fn push(&mut self, finding: Finding) -> ControlFlow<()> {
-        if self.keys.contains(&finding.key) {
+        let existing = self
+            .by_key
+            .get(&finding.key)
+            .and_then(|i| self.findings.get_mut(*i));
+        if let Some(existing) = existing {
+            let merged = existing.clone().merge(finding);
+            let bytes = self
+                .evidence_bytes
+                .saturating_sub(existing.untrusted_bytes())
+                .saturating_add(merged.untrusted_bytes());
+            if bytes > self.max_evidence_bytes {
+                self.evidence_full = true;
+                self.dropped += 1;
+                return ControlFlow::Break(());
+            }
+            *existing = merged;
+            self.evidence_bytes = bytes;
             self.duplicates += 1;
             return ControlFlow::Continue(());
+        }
+
+        let bytes = self
+            .evidence_bytes
+            .saturating_add(finding.untrusted_bytes());
+        if bytes > self.max_evidence_bytes {
+            self.evidence_full = true;
         }
         if self.is_full() {
             self.dropped += 1;
             return ControlFlow::Break(());
         }
-        self.keys.insert(finding.key.clone());
+        self.evidence_bytes = bytes;
+        self.by_key.insert(finding.key.clone(), self.findings.len());
         self.findings.push(finding);
         ControlFlow::Continue(())
     }
 
-    /// Whether the limit has been reached.
+    /// Registers a secret value, so that the sanitiser removes it from every
+    /// output. Call this for every secret, even if its finding was dropped.
+    pub fn register_secret(&mut self, secret: SecretValue) {
+        self.secrets.insert(secret);
+    }
+
+    /// Whether a limit has been reached.
     pub fn is_full(&self) -> bool {
-        u64::try_from(self.findings.len()).map_or(true, |n| n >= self.limit)
+        self.evidence_full || self.count_reached()
+    }
+
+    fn count_reached(&self) -> bool {
+        u64::try_from(self.findings.len()).map_or(true, |n| n >= self.max_findings)
+    }
+
+    /// The limits that have been reached.
+    fn limits_reached(&self) -> Vec<Incompleteness> {
+        let mut reached = Vec::new();
+        if self.count_reached() {
+            reached.push(Incompleteness::LimitReached(BudgetLimit::Findings));
+        }
+        if self.evidence_full {
+            reached.push(Incompleteness::LimitReached(BudgetLimit::EvidenceBytes));
+        }
+        reached
     }
 
     /// Findings accepted so far.
@@ -289,12 +380,12 @@ impl FindingSink {
         self.findings.is_empty()
     }
 
-    /// Findings ignored because their key was already seen.
+    /// Findings merged into another one with the same key.
     pub fn duplicates(&self) -> u64 {
         self.duplicates
     }
 
-    /// Findings dropped because the limit was reached.
+    /// Findings dropped because a limit was reached.
     pub fn dropped(&self) -> u64 {
         self.dropped
     }
@@ -373,10 +464,36 @@ pub struct ScanOutcome {
     pub runs: Vec<DetectorRun>,
     /// Phase 4: the findings, ranked (§5).
     pub findings: Vec<Finding>,
-    /// Findings ignored because their key had already been reported.
-    pub duplicates_ignored: u64,
-    /// Findings dropped because the finding limit was reached.
+    /// Findings merged into another one with the same key.
+    pub duplicates_merged: u64,
+    /// Findings dropped because a limit was reached.
     pub findings_dropped: u64,
+    /// The secrets that were found, for the sanitiser.
+    pub secrets: BTreeSet<SecretValue>,
+}
+
+/// Whether the scan checked everything it was asked to (design §16.6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// Every selected detector was complete. Only then may an output say that
+    /// there are no issues.
+    Complete,
+    /// Something was not checked. Without findings, an output says "review
+    /// incomplete", never "no issues".
+    Incomplete,
+}
+
+impl ScanOutcome {
+    /// The overall verdict. A scan without detectors checked nothing, so it is
+    /// not complete.
+    pub fn verdict(&self) -> Verdict {
+        let complete = |r: &DetectorRun| matches!(r.status, DetectorRunStatus::Complete);
+        if !self.runs.is_empty() && self.runs.iter().all(complete) {
+            Verdict::Complete
+        } else {
+            Verdict::Incomplete
+        }
+    }
 }
 
 /// A problem with the scan as a whole. Everything else is a status inside
@@ -384,8 +501,8 @@ pub struct ScanOutcome {
 #[derive(Debug, thiserror::Error)]
 pub enum ScanError {
     /// The scan root could not be listed.
-    #[error("the directory to scan could not be listed")]
-    RootUnreadable(#[source] io::Error),
+    #[error("the directory to scan could not be listed: {0}")]
+    RootUnreadable(io::ErrorKind),
     /// The selected detector does not exist.
     #[error("unknown detector; valid detectors are: {}", .valid.join(", "))]
     UnknownDetector {
@@ -416,8 +533,7 @@ pub fn run_scan(
     check_ecosystems(ecosystems)?;
 
     // Phase 1: detect projects.
-    let inventory = detect_projects(env.root(), &env.config().budget, ecosystems)
-        .map_err(ScanError::RootUnreadable)?;
+    let inventory = detect_projects(env, ecosystems).map_err(ScanError::RootUnreadable)?;
 
     // Phase 2: resolve, only if a selected detector needs graphs.
     let needs_graphs = selected.iter().any(|d| d.needs().dependency_graph);
@@ -444,34 +560,55 @@ pub fn run_scan(
             }
         }
     }
-    let any_failed = resolutions
+    let mut graph_reasons = env.usage().take_skipped();
+    let failed = |r: &ResolutionRecord| matches!(r, ResolutionRecord::Failed { .. });
+    if resolutions.iter().any(failed) || graphs.iter().any(|g| !g.is_complete()) {
+        graph_reasons.push(Incompleteness::DependencyResolution);
+    }
+    let covered: HashSet<&ProjectPath> = graphs.iter().flat_map(|g| g.manifests()).collect();
+    let unresolved = inventory
+        .manifests
         .iter()
-        .any(|r| matches!(r, ResolutionRecord::Failed { .. }));
-    let all_failed = any_failed
-        && resolutions
-            .iter()
-            .all(|r| matches!(r, ResolutionRecord::Failed { .. }));
-    let graph_inputs = GraphInputs {
-        has_project: inventory.has_supported_project(),
-        all_failed,
-        resolution_incomplete: any_failed || graphs.iter().any(|g| !g.is_complete()),
-        detection_incomplete: !inventory.completeness.is_complete(),
+        .filter(|m| !covered.contains(&m.path))
+        .count();
+    if unresolved > 0 {
+        graph_reasons.push(Incompleteness::UnresolvedManifests {
+            count: u64::try_from(unresolved).unwrap_or(u64::MAX),
+        });
+    }
+    let walk_complete = inventory.completeness.is_complete();
+    let inputs = Inputs {
+        walk_complete,
+        no_manifests: (!inventory.has_supported_project()).then_some(if walk_complete {
+            UnavailableCheck::NoSupportedProject
+        } else {
+            UnavailableCheck::DiscoveryIncomplete
+        }),
+        no_graph: graphs
+            .is_empty()
+            .then_some(if resolutions.iter().all(failed) {
+                UnavailableCheck::DependencyResolutionFailed
+            } else {
+                UnavailableCheck::NoUsableGraph
+            }),
+        graph_reasons,
     };
 
     // Phase 3: run the detectors, in id order.
-    let mut sink = FindingSink::new(env.config().budget.max_findings);
+    let mut sink = FindingSink::new(&env.config().budget);
     let ctx = ScanContext::new(env, &inventory, &graphs);
     let runs = selected
         .iter()
         .map(|detector| DetectorRun {
             id: detector.id(),
-            status: run_one(*detector, &ctx, &mut sink, &graph_inputs),
+            status: run_one(*detector, &ctx, &mut sink, &inputs),
         })
         .collect();
 
     // Phase 4: rank.
     let FindingSink {
         mut findings,
+        secrets,
         duplicates,
         dropped,
         ..
@@ -483,55 +620,57 @@ pub fn run_scan(
         graphs,
         runs,
         findings,
-        duplicates_ignored: duplicates,
+        duplicates_merged: duplicates,
         findings_dropped: dropped,
+        secrets,
     })
 }
 
-/// The state of phase 1 and 2 that affects detectors needing graphs.
-struct GraphInputs {
-    has_project: bool,
-    all_failed: bool,
-    resolution_incomplete: bool,
-    detection_incomplete: bool,
+/// The results of phases 1 and 2 that affect the status of a detector. The
+/// detector cannot know what it was never given, so the runner adds this.
+struct Inputs {
+    walk_complete: bool,
+    /// Why there are no manifests, if there are none.
+    no_manifests: Option<UnavailableCheck>,
+    /// Why there is no graph, if there is none.
+    no_graph: Option<UnavailableCheck>,
+    /// Why the graphs are incomplete.
+    graph_reasons: Vec<Incompleteness>,
 }
 
 fn run_one(
     detector: &dyn Detector,
     ctx: &ScanContext<'_>,
     sink: &mut FindingSink,
-    graph_inputs: &GraphInputs,
+    inputs: &Inputs,
 ) -> DetectorRunStatus {
-    let needs_graph = detector.needs().dependency_graph;
-    if needs_graph && !graph_inputs.has_project {
-        return DetectorRunStatus::Unavailable {
-            reason: UnavailableCheck::NoSupportedProject,
-        };
-    }
-    if needs_graph && graph_inputs.all_failed {
-        return DetectorRunStatus::Unavailable {
-            reason: UnavailableCheck::DependencyResolutionFailed,
-        };
+    let needs = detector.needs();
+    let missing = inputs
+        .no_manifests
+        .filter(|_| needs.manifests || needs.dependency_graph)
+        .or(inputs.no_graph.filter(|_| needs.dependency_graph));
+    if let Some(reason) = missing {
+        return DetectorRunStatus::Unavailable { reason };
     }
 
     let mut reasons = Vec::new();
-    if needs_graph && graph_inputs.resolution_incomplete {
-        reasons.push(Incompleteness::DependencyResolution);
-    }
-    if needs_graph && graph_inputs.detection_incomplete {
+    if !inputs.walk_complete {
         reasons.push(Incompleteness::ProjectDetection);
     }
-    let findings_limit = Incompleteness::LimitReached(BudgetLimit::Findings);
+    if needs.dependency_graph {
+        reasons.extend(&inputs.graph_reasons);
+    }
     if sink.is_full() {
         // Every finding would be dropped, so the detector is not run.
-        reasons.push(findings_limit);
+        reasons.extend(sink.limits_reached());
         return partial(reasons);
     }
 
     let dropped_before = sink.dropped();
     let result = detector.run(ctx, sink);
+    reasons.extend(ctx.env().usage().take_skipped());
     if sink.dropped() > dropped_before {
-        reasons.push(findings_limit);
+        reasons.extend(sink.limits_reached());
     }
     match result {
         Ok(RunStatus::Complete) => partial(reasons),
@@ -598,7 +737,14 @@ fn assert_dyn_compatible(_: &dyn Detector, _: &dyn Ecosystem) {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testutil::{FakeDetector, FakeEcosystem, FakeResolve, TempDir, finding};
+    use crate::testutil::{
+        FakeDetector, FakeEcosystem, FakeResolve, FindingSpec, TempDir, finding, shuffle,
+    };
+    use crate::{
+        Category, Confidence, Evidence, Exploitation, Reference, Sanitiser, Scope, SecretKind,
+        SecretRules, Severity, SourceSnippet, UntrustedUrl,
+    };
+    use tameng_fixtures::{Canary, CanaryKind, assert_no_canary, hostile};
 
     struct Fixture {
         _dir: TempDir,
@@ -828,31 +974,230 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_keys_are_ignored_and_counted() {
+    fn duplicate_keys_are_merged_and_counted() {
         let f = fixture("dupes", true);
         let a = FakeDetector::new("code", Needs::NOTHING).with_findings(&["same", "other"]);
         let b = FakeDetector::new("secrets", Needs::NOTHING).with_findings(&["same"]);
         let outcome = f.scan(&[], &[&a, &b], Selection::All).unwrap();
         assert_eq!(outcome.findings.len(), 2);
-        assert_eq!(outcome.duplicates_ignored, 1);
+        assert_eq!(outcome.duplicates_merged, 1);
     }
 
     #[test]
     fn sink_signals_break_at_the_limit() {
-        let mut sink = FindingSink::new(1);
+        let mut sink = FindingSink::new(&BudgetLimits {
+            max_findings: 1,
+            ..BudgetLimits::default()
+        });
         assert_eq!(sink.push(finding("a")), ControlFlow::Continue(()));
         assert_eq!(sink.push(finding("a")), ControlFlow::Continue(()));
         assert_eq!(sink.push(finding("b")), ControlFlow::Break(()));
         assert_eq!((sink.len(), sink.duplicates(), sink.dropped()), (1, 1, 1));
     }
 
+    /// The expected order is written out, so a wrong `rank()` fails too (G-9).
     #[test]
     fn findings_are_ranked() {
         let f = fixture("ranked", true);
-        let d = FakeDetector::new("code", Needs::NOTHING).with_findings(&["z", "a", "m"]);
+        let make = |severity, key: &str| {
+            let (na, high) = (Exploitation::NotApplicable, Confidence::High);
+            FindingSpec::new(Category::Code, severity, na, high, Scope::Production).build(key)
+        };
+        let ordered = [
+            make(Severity::Critical, "z"),
+            make(Severity::High, "a"),
+            make(Severity::High, "b"),
+            make(Severity::Low, "c"),
+        ];
+        let [first, second, third, fourth] = ordered.clone();
+        let d = FakeDetector::new("code", Needs::NOTHING).with(vec![third, fourth, second, first]);
         let outcome = f.scan(&[], &[&d], Selection::All).unwrap();
-        let mut expected = outcome.findings.clone();
-        rank(&mut expected);
-        assert_eq!(outcome.findings, expected);
+        assert_eq!(outcome.findings, ordered);
+    }
+
+    fn reasons(outcome: &ScanOutcome) -> &[Incompleteness] {
+        match &outcome.runs[0].status {
+            DetectorRunStatus::Partial { reasons } => reasons,
+            other => panic!("expected partial, got {other:?}"),
+        }
+    }
+
+    fn unavailable(outcome: &ScanOutcome) -> UnavailableCheck {
+        match outcome.runs[0].status {
+            DetectorRunStatus::Unavailable { reason } => reason,
+            ref other => panic!("expected unavailable, got {other:?}"),
+        }
+    }
+
+    /// G-6: "no project" is only said after looking everywhere.
+    #[test]
+    fn an_incomplete_walk_without_manifests_is_not_no_project() {
+        let mut f = fixture("discovery", false);
+        let maven = FakeEcosystem::maven();
+        let sources = FakeDetector::new("dependency-sources", Needs::MANIFESTS);
+        let secrets = FakeDetector::new("secrets", Needs::NOTHING);
+        let scan = |f: &Fixture, d: &dyn Detector| f.scan(&[&maven], &[d], Selection::All).unwrap();
+
+        assert_eq!(
+            unavailable(&scan(&f, &sources)),
+            UnavailableCheck::NoSupportedProject
+        );
+        assert_eq!(scan(&f, &secrets).verdict(), Verdict::Complete);
+
+        f.config.budget.max_dir_depth = 1;
+        let outcome = scan(&f, &sources);
+        assert_eq!(unavailable(&outcome), UnavailableCheck::DiscoveryIncomplete);
+        assert_eq!(outcome.verdict(), Verdict::Incomplete);
+        // Every detector works on the files that were found.
+        let outcome = scan(&f, &secrets);
+        assert_eq!(reasons(&outcome), [Incompleteness::ProjectDetection]);
+        assert_eq!(outcome.verdict(), Verdict::Incomplete);
+    }
+
+    /// G-6: a resolver that returns nothing has not checked anything.
+    #[test]
+    fn manifests_without_a_graph_are_never_complete() {
+        let f = fixture("nograph", true);
+        f._dir.touch("lib/pom.xml");
+        let deps = FakeDetector::new("dependencies", Needs::DEPENDENCY_GRAPH);
+        let scan = |resolve| {
+            let maven = FakeEcosystem::maven().resolving(resolve);
+            f.scan(&[&maven], &[&deps], Selection::All).unwrap()
+        };
+        assert_eq!(
+            unavailable(&scan(FakeResolve::NoGraph)),
+            UnavailableCheck::NoUsableGraph
+        );
+        assert_eq!(
+            reasons(&scan(FakeResolve::FirstOnly)),
+            [Incompleteness::UnresolvedManifests { count: 1 }]
+        );
+        assert_eq!(scan(FakeResolve::Modules).verdict(), Verdict::Complete);
+        assert_eq!(
+            scan(FakeResolve::CompleteGraphs).verdict(),
+            Verdict::Complete
+        );
+    }
+
+    #[test]
+    fn a_scan_without_detectors_is_not_complete() {
+        let f = fixture("nothing", true);
+        let outcome = f.scan(&[], &[], Selection::All).unwrap();
+        assert_eq!(outcome.verdict(), Verdict::Incomplete);
+    }
+
+    #[test]
+    fn a_failed_read_makes_only_that_detector_partial() {
+        let f = fixture("reads", true);
+        let careless = FakeDetector::new("code", Needs::NOTHING)
+            .reading("missing.java")
+            .reading("src");
+        let careful = FakeDetector::new("secrets", Needs::NOTHING).reading("src/App.java");
+        let outcome = f.scan(&[], &[&careless, &careful], Selection::All).unwrap();
+        assert_eq!(
+            reasons(&outcome),
+            [Incompleteness::SkippedFiles { count: 2 }]
+        );
+        assert!(matches!(
+            outcome.runs[1].status,
+            DetectorRunStatus::Complete
+        ));
+    }
+
+    /// G-12: the more urgent duplicate wins, whatever the order.
+    #[test]
+    fn duplicates_are_merged_in_any_order() {
+        let make = |severity, url: &str| {
+            let mut finding = finding("same");
+            finding.severity = severity;
+            finding.references = vec![Reference::Url(UntrustedUrl::new(url)), Reference::Cwe(89)];
+            finding
+        };
+        let all = [
+            make(Severity::Low, "a"),
+            make(Severity::Critical, "b"),
+            make(Severity::Low, "c"),
+        ];
+        let mut expected = make(Severity::Critical, "a");
+        expected.references = vec![
+            Reference::Cwe(89),
+            Reference::Url(UntrustedUrl::new("a")),
+            Reference::Url(UntrustedUrl::new("b")),
+            Reference::Url(UntrustedUrl::new("c")),
+        ];
+        for seed in 0..20 {
+            let mut findings = all.to_vec();
+            shuffle(&mut findings, seed);
+            // A limit of one: improving a finding needs no room.
+            let mut sink = FindingSink::new(&BudgetLimits {
+                max_findings: 1,
+                ..BudgetLimits::default()
+            });
+            for finding in findings {
+                assert!(sink.push(finding).is_continue());
+            }
+            assert_eq!(sink.findings, [expected.clone()]);
+            assert_eq!(sink.duplicates(), 2);
+        }
+    }
+
+    #[test]
+    fn evidence_is_limited_in_bytes() {
+        let mut f = fixture("evidence", true);
+        f.config.budget.max_evidence_bytes = 100;
+        let make = |key: &str| {
+            let mut finding = finding(key);
+            finding.evidence = Evidence::Snippet(SourceSnippet::new("x".repeat(60)));
+            finding
+        };
+        let code = FakeDetector::new("code", Needs::NOTHING).with(vec![make("a"), make("b")]);
+        let outcome = f.scan(&[], &[&code], Selection::All).unwrap();
+        assert_eq!(outcome.findings.len(), 1);
+        assert_eq!(outcome.findings_dropped, 1);
+        assert!(
+            reasons(&outcome).contains(&Incompleteness::LimitReached(BudgetLimit::EvidenceBytes))
+        );
+    }
+
+    /// G-5: names with secrets and escape sequences, through a whole scan. The
+    /// whole outcome is searched, as `Debug` and as sanitised text.
+    #[test]
+    fn hostile_names_reach_no_output() {
+        let maven = FakeEcosystem::maven();
+        for mut scene in [
+            hostile::secrets_in_names().unwrap(),
+            hostile::terminal_escapes().unwrap(),
+        ] {
+            // A password has no known shape: only the detector knows it.
+            let password = Canary::new(CanaryKind::Password, 77);
+            let file = scene.project().join("readme.txt");
+            std::fs::write(file, "x").unwrap();
+            let folder = password.value().replace('/', "%2F");
+            std::fs::create_dir(scene.project().join(&folder)).unwrap();
+            std::fs::write(scene.project().join(&folder).join("pom.xml"), "x").unwrap();
+            scene.canaries.push(password.clone());
+
+            let root = ScanRoot::open(&scene.project()).unwrap();
+            let config = Config::default();
+            let kind = SecretKind::new("password");
+            let secrets = FakeDetector::new("secrets", Needs::MANIFESTS)
+                .with_secret(SecretValue::new(kind, folder.as_bytes()));
+            let env = ScanEnv::new(&root, &config);
+            let outcome = run_scan(&env, &[&maven], &[&secrets], Selection::All).unwrap();
+            assert!(outcome.inventory.manifests.len() >= 2);
+
+            let sanitiser = Sanitiser::new(SecretRules::new().unwrap(), &outcome.secrets);
+            let shown: String = outcome
+                .inventory
+                .files
+                .iter()
+                .map(|path| sanitiser.path(path).to_string() + "\n")
+                .collect();
+            assert!(shown.contains("readme.txt"));
+            assert!(!shown.contains('\u{1b}'));
+            assert_eq!(shown.lines().count(), outcome.inventory.files.len());
+            assert_no_canary(shown.as_bytes(), &scene.canaries);
+            assert_no_canary(format!("{outcome:?} {root:?}").as_bytes(), &scene.canaries);
+        }
     }
 }

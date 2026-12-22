@@ -10,3 +10,4 @@ Hours spent per plan step, reviewed at the feasibility checkpoints CP-1 to CP-3 
 | 2026-12-21 | P2.3 | — | Design §15 (traits, detection, graph skeleton, runner); implementation; learning notes rust/04 and security/02. Owner may fill in hours. |
 | 2026-12-22 | Review | — | Independent Codex review after P2.3, triage, learning-note corrections, plan v1.4; draft design for P2.5. |
 | 2026-12-22 | P2.5 | — | Fixtures design; `tameng-fixtures` crate, two fixtures with 38 cases, hostile scenes, canary search; learning notes rust/05 and security/03. Owner may fill in hours. |
+| 2026-12-22 | P2.6 | — | Design §16; handle-based file access, bounded reader, budget, sanitiser, honest statuses, merged duplicates, egress check; learning notes rust/06 and security/04. Owner may fill in hours. |

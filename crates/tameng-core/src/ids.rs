@@ -38,19 +38,21 @@ impl fmt::Display for RuleId {
 /// value as a part. Because parts can be untrusted, the key has no `Display`
 /// and its `Debug` output hides the parts.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FindingKey(String);
+pub struct FindingKey(Vec<u8>);
 
 impl FindingKey {
     /// Builds a key. Each part is written with its length in front
     /// (`3:abc`), so different part lists can never produce the same key:
     /// `["a:b", "c"]` and `["a", "b:c"]` stay distinct.
-    pub fn new(rule: RuleId, parts: &[&str]) -> Self {
-        let mut key = String::from(rule.as_str());
+    ///
+    /// Parts are bytes, so that names that are not valid UTF-8 stay distinct.
+    pub fn new(rule: RuleId, parts: &[&[u8]]) -> Self {
+        let mut key = rule.as_str().as_bytes().to_vec();
         for part in parts {
-            key.push('|');
-            key.push_str(&part.len().to_string());
-            key.push(':');
-            key.push_str(part);
+            key.push(b'|');
+            key.extend_from_slice(part.len().to_string().as_bytes());
+            key.push(b':');
+            key.extend_from_slice(part);
         }
         Self(key)
     }
@@ -234,19 +236,22 @@ mod tests {
     fn finding_key_parts_cannot_collide() {
         let rule = RuleId::new("test.rule");
         assert_ne!(
-            FindingKey::new(rule, &["a:b", "c"]),
-            FindingKey::new(rule, &["a", "b:c"])
+            FindingKey::new(rule, &[b"a:b", b"c"]),
+            FindingKey::new(rule, &[b"a", b"b:c"])
         );
         assert_ne!(
-            FindingKey::new(rule, &["ab"]),
-            FindingKey::new(rule, &["a", "b"])
+            FindingKey::new(rule, &[b"ab"]),
+            FindingKey::new(rule, &[b"a", b"b"])
         );
-        assert_eq!(FindingKey::new(rule, &["x"]), FindingKey::new(rule, &["x"]));
+        assert_eq!(
+            FindingKey::new(rule, &[b"x"]),
+            FindingKey::new(rule, &[b"x"])
+        );
     }
 
     #[test]
     fn finding_key_debug_hides_parts() {
-        let key = FindingKey::new(RuleId::new("r"), &["CANARY"]);
+        let key = FindingKey::new(RuleId::new("r"), &[b"CANARY"]);
         assert!(!format!("{key:?}").contains("CANARY"));
     }
 

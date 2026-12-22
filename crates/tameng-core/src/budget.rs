@@ -1,8 +1,11 @@
 //! Scan-budget limits (ADR-008 D3, design §7).
 //!
-//! These are the initial values. They are enforced by the bounded reader and
-//! the detectors from plan step P2.6 on. The user may change them in the
-//! configuration file; the scanned project cannot.
+//! These are the initial values. The user may change them in the configuration
+//! file; the scanned project cannot.
+
+use std::cell::Cell;
+
+use crate::Incompleteness;
 
 /// Limits for one scan. When a limit is reached, the affected check stops and
 /// the result is marked partial, with the reason, in every output.
@@ -12,8 +15,8 @@ pub struct BudgetLimits {
     pub max_file_bytes: u64,
     /// Total bytes read per scan.
     pub max_total_bytes: u64,
-    /// Files per scan.
-    pub max_files: u64,
+    /// Directory entries per scan: files, directories, links and others.
+    pub max_entries: u64,
     /// Directory depth below the scan root.
     pub max_dir_depth: u64,
     /// Git objects decompressed per scan.
@@ -34,6 +37,8 @@ pub struct BudgetLimits {
     pub max_sast_call_depth: u64,
     /// Findings per scan.
     pub max_findings: u64,
+    /// Project text kept in findings, in bytes.
+    pub max_evidence_bytes: u64,
 }
 
 const MIB: u64 = 1024 * 1024;
@@ -43,7 +48,7 @@ impl Default for BudgetLimits {
         Self {
             max_file_bytes: 8 * MIB,
             max_total_bytes: 2 * 1024 * MIB,
-            max_files: 200_000,
+            max_entries: 200_000,
             max_dir_depth: 64,
             max_git_objects: 2_000_000,
             max_git_blob_bytes: 8 * MIB,
@@ -54,16 +59,17 @@ impl Default for BudgetLimits {
             max_graph_nodes: 20_000,
             max_sast_call_depth: 8,
             max_findings: 50_000,
+            max_evidence_bytes: 64 * MIB,
         }
     }
 }
 
 impl BudgetLimits {
     /// Every setting name, as written in the `[budget]` section.
-    pub const KEYS: [&'static str; 13] = [
+    pub const KEYS: [&'static str; 14] = [
         "max_file_bytes",
         "max_total_bytes",
-        "max_files",
+        "max_entries",
         "max_dir_depth",
         "max_git_objects",
         "max_git_blob_bytes",
@@ -74,6 +80,7 @@ impl BudgetLimits {
         "max_graph_nodes",
         "max_sast_call_depth",
         "max_findings",
+        "max_evidence_bytes",
     ];
 
     /// The field for a setting name, or `None` for an unknown name.
@@ -81,7 +88,7 @@ impl BudgetLimits {
         Some(match key {
             "max_file_bytes" => &mut self.max_file_bytes,
             "max_total_bytes" => &mut self.max_total_bytes,
-            "max_files" => &mut self.max_files,
+            "max_entries" => &mut self.max_entries,
             "max_dir_depth" => &mut self.max_dir_depth,
             "max_git_objects" => &mut self.max_git_objects,
             "max_git_blob_bytes" => &mut self.max_git_blob_bytes,
@@ -92,6 +99,7 @@ impl BudgetLimits {
             "max_graph_nodes" => &mut self.max_graph_nodes,
             "max_sast_call_depth" => &mut self.max_sast_call_depth,
             "max_findings" => &mut self.max_findings,
+            "max_evidence_bytes" => &mut self.max_evidence_bytes,
             _ => return None,
         })
     }
@@ -105,8 +113,8 @@ pub enum BudgetLimit {
     FileBytes,
     /// `max_total_bytes`.
     TotalBytes,
-    /// `max_files`.
-    Files,
+    /// `max_entries`.
+    Entries,
     /// `max_dir_depth`.
     DirDepth,
     /// `max_git_objects`.
@@ -127,14 +135,16 @@ pub enum BudgetLimit {
     SastCallDepth,
     /// `max_findings`.
     Findings,
+    /// `max_evidence_bytes`.
+    EvidenceBytes,
 }
 
 impl BudgetLimit {
     /// Every limit, in the order of [`BudgetLimits::KEYS`].
-    pub const ALL: [BudgetLimit; 13] = [
+    pub const ALL: [BudgetLimit; 14] = [
         Self::FileBytes,
         Self::TotalBytes,
-        Self::Files,
+        Self::Entries,
         Self::DirDepth,
         Self::GitObjects,
         Self::GitBlobBytes,
@@ -145,6 +155,7 @@ impl BudgetLimit {
         Self::GraphNodes,
         Self::SastCallDepth,
         Self::Findings,
+        Self::EvidenceBytes,
     ];
 
     /// The setting name, as written in the `[budget]` section.
@@ -152,7 +163,7 @@ impl BudgetLimit {
         match self {
             Self::FileBytes => "max_file_bytes",
             Self::TotalBytes => "max_total_bytes",
-            Self::Files => "max_files",
+            Self::Entries => "max_entries",
             Self::DirDepth => "max_dir_depth",
             Self::GitObjects => "max_git_objects",
             Self::GitBlobBytes => "max_git_blob_bytes",
@@ -163,7 +174,69 @@ impl BudgetLimit {
             Self::GraphNodes => "max_graph_nodes",
             Self::SastCallDepth => "max_sast_call_depth",
             Self::Findings => "max_findings",
+            Self::EvidenceBytes => "max_evidence_bytes",
         }
+    }
+}
+
+/// What one scan has used so far (design §16.3). All phases and detectors share
+/// it. `Cell` allows counting through a shared reference; a scan runs in one
+/// thread.
+#[derive(Debug, Default)]
+pub(crate) struct Usage {
+    entries: Cell<u64>,
+    bytes: Cell<u64>,
+    /// Files that could not be read since the last [`Usage::take_skipped`].
+    skipped: Cell<u64>,
+    file_limit_hit: Cell<bool>,
+    total_limit_hit: Cell<bool>,
+}
+
+impl Usage {
+    /// Charges one directory entry. `false` when the limit is already used up.
+    pub(crate) fn charge_entry(&self, limits: &BudgetLimits) -> bool {
+        let used = self.entries.get();
+        if used >= limits.max_entries {
+            return false;
+        }
+        self.entries.set(used + 1);
+        true
+    }
+
+    /// Bytes that may still be read.
+    pub(crate) fn bytes_left(&self, limits: &BudgetLimits) -> u64 {
+        limits.max_total_bytes.saturating_sub(self.bytes.get())
+    }
+
+    pub(crate) fn charge_bytes(&self, count: u64) {
+        self.bytes.set(self.bytes.get().saturating_add(count));
+    }
+
+    /// Records a file that was not read, and the limit that caused it, if any.
+    pub(crate) fn record_skipped(&self, limit: Option<BudgetLimit>) {
+        self.skipped.set(self.skipped.get().saturating_add(1));
+        match limit {
+            Some(BudgetLimit::FileBytes) => self.file_limit_hit.set(true),
+            Some(BudgetLimit::TotalBytes) => self.total_limit_hit.set(true),
+            _ => {}
+        }
+    }
+
+    /// The reasons recorded since the last call. The runner calls this after
+    /// each phase and detector, so each gets its own.
+    pub(crate) fn take_skipped(&self) -> Vec<Incompleteness> {
+        let mut reasons = Vec::new();
+        if self.file_limit_hit.take() {
+            reasons.push(Incompleteness::LimitReached(BudgetLimit::FileBytes));
+        }
+        if self.total_limit_hit.take() {
+            reasons.push(Incompleteness::LimitReached(BudgetLimit::TotalBytes));
+        }
+        let count = self.skipped.take();
+        if count > 0 {
+            reasons.push(Incompleteness::SkippedFiles { count });
+        }
+        reasons
     }
 }
 

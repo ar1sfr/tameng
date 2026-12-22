@@ -1052,3 +1052,21 @@ Each part ends with `scripts/check.sh` passing.
 | O-15 | Add an explicit "review incomplete" result? | **Yes.** The cost: large projects may show it more often, for example because of one file over 8 MiB. |
 | O-16 | Skip `target` and `build` only next to a build manifest? | **Yes.** The cost: stray build output elsewhere is scanned too. |
 | O-17 | Refuse a configuration inside the scan root, also the default one? | **Yes.** The cost: you cannot scan your whole home directory. |
+
+### 16.13 Refinements made during implementation (2026-12-22)
+
+| # | Design | Implemented | Why |
+|---|---|---|---|
+| 1 | `Needs` has the flags `inventory` and `dependency_graph` | `manifests` and `dependency_graph`. An incomplete walk makes **every** detector partial. | Every detector works on the files that were found, so none of them may claim to be complete. |
+| 2 | Source snippets are not shown | A type of their own, `SourceSnippet`, that the sanitiser does not accept | Showing one by mistake does not compile. |
+| 3 | Manifests without a graph are counted | `DependencyGraph::add_module` states which other manifests a graph covers | A Maven module has no graph of its own, but it is not unresolved. |
+| 4 | The sanitiser knows the secrets that were found | Detectors call `FindingSink::register_secret`; `ScanOutcome::secrets` goes into `Sanitiser::new` | Works even if the finding itself was dropped at a limit. |
+| 5 | — | Private keys are recognised line by line | Output may contain one line of a key block. |
+| 6 | — | `FindingKey` is made of bytes | Otherwise two non-UTF-8 names would share a key (G-7). |
+| 7 | Configuration errors show the path | The path as the user gave it, never where a link leads, and without control characters | A link can lead to a name that a project chose. |
+| 8 | Merging keeps the finding that ranks higher | Equal ranks: the shorter dependency chain, then the remaining fields. References are sorted. | The result must not depend on the order of arrival. |
+| 9 | — | Building for a platform that is not Unix is a compile error | File access depends on Unix handles, and native Windows is out of scope. |
+
+**Known limits.** A secret that is Base64-encoded in a name is not redacted. The egress check covers the example scan until the CLI exists (P2.4). The speed was not measured (NFR-PERF-001).
+
+**Tests checked by breaking the code.** 18 protections were removed one at a time in a copy of the repository. Each time at least one test failed.

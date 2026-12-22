@@ -1,5 +1,6 @@
 //! Helpers for building findings in tests.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use proptest::prelude::*;
@@ -59,7 +60,7 @@ impl FindingSpec {
         let text = Text::message(MessageId::new("test-message"));
         Finding {
             rule,
-            key: FindingKey::new(rule, &[key]),
+            key: FindingKey::new(rule, &[key.as_bytes()]),
             category: self.category,
             severity: self.severity,
             exploitation: self.exploitation,
@@ -191,13 +192,7 @@ impl TempDir {
             std::fs::create_dir_all(parent).unwrap();
         }
         std::fs::write(&path, content).unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
-        }
-        #[cfg(not(unix))]
-        let _ = mode;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(mode)).unwrap();
         path
     }
 
@@ -240,6 +235,12 @@ pub enum FakeResolve {
     CompleteGraphs,
     /// One graph with a gap.
     PartialGraph,
+    /// No graph at all, without an error.
+    NoGraph,
+    /// A graph for the first manifest only.
+    FirstOnly,
+    /// One graph for the first manifest, with the others as its modules.
+    Modules,
     /// An error.
     Fail,
 }
@@ -303,6 +304,16 @@ impl crate::Ecosystem for FakeEcosystem {
                 ));
                 Ok(vec![graph])
             }
+            FakeResolve::NoGraph => Ok(Vec::new()),
+            FakeResolve::FirstOnly | FakeResolve::Modules => {
+                let mut graph = crate::DependencyGraph::new(self.id, manifests[0].clone());
+                if matches!(self.resolve, FakeResolve::Modules) {
+                    manifests[1..]
+                        .iter()
+                        .for_each(|m| graph.add_module(m.clone()));
+                }
+                Ok(vec![graph])
+            }
             FakeResolve::Fail => Err(crate::EcosystemError::Internal("fake failure")),
         }
     }
@@ -321,7 +332,9 @@ enum FakeOutcome {
 pub struct FakeDetector {
     id: crate::DetectorId,
     needs: crate::Needs,
-    keys: Vec<String>,
+    findings: Vec<Finding>,
+    reads: Vec<ProjectPath>,
+    secrets: Vec<crate::SecretValue>,
     outcome: FakeOutcome,
     calls: std::cell::Cell<u32>,
 }
@@ -331,14 +344,34 @@ impl FakeDetector {
         Self {
             id: crate::DetectorId::new(id),
             needs,
-            keys: Vec::new(),
+            findings: Vec::new(),
+            reads: Vec::new(),
+            secrets: Vec::new(),
             outcome: FakeOutcome::Complete,
             calls: std::cell::Cell::new(0),
         }
     }
 
     pub fn with_findings(mut self, keys: &[&str]) -> Self {
-        self.keys = keys.iter().map(|k| (*k).to_owned()).collect();
+        self.findings = keys.iter().map(|k| finding(k)).collect();
+        self
+    }
+
+    /// Pushes exactly these findings.
+    pub fn with(mut self, findings: Vec<Finding>) -> Self {
+        self.findings = findings;
+        self
+    }
+
+    /// Reads a file, and ignores the result, as a careless detector would.
+    pub fn reading(mut self, path: &str) -> Self {
+        let path = ProjectPath::from_relative(Path::new(path)).unwrap();
+        self.reads.push(path);
+        self
+    }
+
+    pub fn with_secret(mut self, secret: crate::SecretValue) -> Self {
+        self.secrets.push(secret);
         self
     }
 
@@ -368,15 +401,21 @@ impl crate::Detector for FakeDetector {
 
     fn run(
         &self,
-        _ctx: &crate::ScanContext<'_>,
+        ctx: &crate::ScanContext<'_>,
         sink: &mut crate::FindingSink,
     ) -> Result<crate::RunStatus, crate::DetectorError> {
         self.calls.set(self.calls.get() + 1);
         if let FakeOutcome::Unavailable(reason) = self.outcome {
             return Ok(crate::RunStatus::Unavailable { reason });
         }
-        for key in &self.keys {
-            if sink.push(finding(key)).is_break() {
+        for path in &self.reads {
+            let _ = ctx.env().read(path);
+        }
+        for secret in &self.secrets {
+            sink.register_secret(secret.clone());
+        }
+        for finding in &self.findings {
+            if sink.push(finding.clone()).is_break() {
                 return Ok(crate::RunStatus::Partial {
                     reasons: vec![crate::Incompleteness::LimitReached(
                         crate::BudgetLimit::Findings,

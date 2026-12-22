@@ -416,16 +416,18 @@ mod tests {
         assert_eq!(priority(&test_kev.build("k")), Priority::P2);
     }
 
+    /// Starts at P2, so that each reduction shows and both together reach P4.
     #[test]
     fn reductions_stack_but_stop_at_p4() {
-        let spec = FindingSpec::new(
-            C::MaliciousPackage,
-            Sev::Medium,
-            E::NotApplicable,
-            Conf::Low,
-            S::TestOnly,
-        );
-        assert_eq!(priority(&spec.build("k")), Priority::P4);
+        let class = |severity, confidence, scope| {
+            let spec = FindingSpec::new(C::Code, severity, E::NotApplicable, confidence, scope);
+            priority(&spec.build("k"))
+        };
+        assert_eq!(class(Sev::High, Conf::High, S::Production), Priority::P2);
+        assert_eq!(class(Sev::High, Conf::Low, S::Production), Priority::P3);
+        assert_eq!(class(Sev::High, Conf::High, S::TestOnly), Priority::P3);
+        assert_eq!(class(Sev::High, Conf::Low, S::TestOnly), Priority::P4);
+        assert_eq!(class(Sev::Medium, Conf::Low, S::TestOnly), Priority::P4);
     }
 
     #[test]

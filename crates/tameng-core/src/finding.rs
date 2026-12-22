@@ -1,8 +1,9 @@
 //! The finding model (FR-GEN-004, design §3).
 
+use crate::rank::rank_key;
 use crate::{
-    Confidence, CveId, Exploitation, FindingKey, GhsaId, Location, OsvId, OwaspTop10, RuleId,
-    Scope, Severity, Text, UntrustedText, UntrustedUrl,
+    ArgValue, Confidence, CveId, Exploitation, FindingKey, GhsaId, Location, OsvId, OwaspTop10,
+    RuleId, Scope, Severity, SourceSnippet, Text, UntrustedUrl,
 };
 
 /// The detection category of a finding.
@@ -23,7 +24,7 @@ pub enum Category {
 
 /// Why evidence was left out.
 #[non_exhaustive]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum OmitReason {
     /// The content is binary.
     Binary,
@@ -34,18 +35,19 @@ pub enum OmitReason {
 }
 
 /// The evidence for a finding.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Evidence {
     /// No evidence beyond the location.
     None,
-    /// A snippet from the project. The sanitiser redacts it before any output.
-    Snippet(UntrustedText),
+    /// A snippet from the project. Outputs say that it exists, but do not show
+    /// it (O-14).
+    Snippet(SourceSnippet),
     /// Evidence existed but was left out; outputs say so.
     Omitted(OmitReason),
 }
 
 /// How to fix the issue.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Mitigation {
     /// What to do now, e.g. upgrade to the nearest fixed version.
     pub short_term: Text,
@@ -53,9 +55,10 @@ pub struct Mitigation {
     pub long_term: Option<Text>,
 }
 
-/// A reference to an external identifier or document.
+/// A reference to an external identifier or document. The order (CVE first, URLs
+/// last) is the order in which merged references are listed.
 #[non_exhaustive]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Reference {
     /// A CVE.
     Cve(CveId),
@@ -100,4 +103,79 @@ pub struct Finding {
     pub mitigation: Mitigation,
     /// CVE, CWE, OWASP and other references.
     pub references: Vec<Reference>,
+}
+
+impl Finding {
+    /// Combines two findings with the same key (design §16.7): the more urgent
+    /// one is kept and gains the references of the other. The result does not
+    /// depend on which came first.
+    pub(crate) fn merge(self, other: Self) -> Self {
+        let (mut kept, dropped) = if other.merge_order() < self.merge_order() {
+            (other, self)
+        } else {
+            (self, other)
+        };
+        kept.references.extend(dropped.references);
+        kept.references.sort();
+        kept.references.dedup();
+        kept
+    }
+
+    /// The ranking, then the remaining fields, so that a difference in any of
+    /// them decides the same way every time. A shorter dependency chain is
+    /// preferred. `exploitation` is left out beyond its rank: one scan looks a
+    /// CVE up in one database, so it cannot differ.
+    fn merge_order(&self) -> impl Ord {
+        let chain_length = match &self.location {
+            Location::Dependency { chain, .. } => chain.len(),
+            _ => 0,
+        };
+        (
+            rank_key(self),
+            chain_length,
+            &self.location,
+            (&self.title, &self.description),
+            (&self.evidence, &self.mitigation),
+        )
+    }
+
+    /// The bytes of text it holds that came from outside Tameng, for
+    /// `max_evidence_bytes`.
+    pub(crate) fn untrusted_bytes(&self) -> u64 {
+        let text = |t: &Text| match t {
+            Text::Untrusted(t) => t.len(),
+            Text::Message { args, .. } => args
+                .iter()
+                .map(|(_, arg)| match arg {
+                    ArgValue::Untrusted(t) => t.len(),
+                    ArgValue::Number(_) | ArgValue::Message(_) => 0,
+                })
+                .sum(),
+        };
+        let path = self.location.path().map_or(0, |p| p.as_bytes().len());
+        let chain = match &self.location {
+            Location::Dependency { chain, .. } => chain
+                .iter()
+                .map(|p| p.name.len() + p.version.len())
+                .sum::<usize>(),
+            _ => 0,
+        };
+        let evidence = match &self.evidence {
+            Evidence::Snippet(s) => s.len(),
+            Evidence::None | Evidence::Omitted(_) => 0,
+        };
+        let references = self.references.iter().map(|r| match r {
+            Reference::Url(url) => url.as_text().len(),
+            _ => 0,
+        });
+        let total = path
+            + chain
+            + evidence
+            + references.sum::<usize>()
+            + text(&self.title)
+            + text(&self.description)
+            + text(&self.mitigation.short_term)
+            + self.mitigation.long_term.as_ref().map_or(0, text);
+        u64::try_from(total).unwrap_or(u64::MAX)
+    }
 }

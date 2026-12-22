@@ -99,12 +99,13 @@ Each crate skeleton contains only:
 2. `cargo clippy --workspace --all-targets -- -D warnings`
 3. `cargo test --workspace`
 4. `cargo deny check`
-5. `cargo audit`
+5. `cargo audit`, with the dated exceptions of `deny.toml` (`scripts/audit-exceptions.py`)
+   - on Linux also `scripts/egress.sh`: a scan opens no network socket ([tameng-core §16.8](tameng-core.md); needs `strace`)
 6. the internal dependency-direction check (§5)
 
 **CI (GitHub Actions)**, once the repository exists on GitHub (open point O-1):
 
-- the same script on `ubuntu-latest`, plus a build on `macos-latest` (Apple Silicon);
+- the same script on `ubuntu-latest`, the tests on the musl target, and build and tests on `macos-latest` (checked to be arm64);
 - `permissions: contents: read` only;
 - third-party actions pinned to a full commit SHA, not a tag, because tags can be moved by whoever controls the action;
 - no secrets are used in CI.

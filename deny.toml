@@ -38,6 +38,7 @@ deny = [
     { crate = "rustls", wrappers = ["tameng-vulndb", "tameng-ai", "ureq"] },
     { crate = "reqwest", wrappers = [] },
     { crate = "hyper", wrappers = [] },
+    { crate = "h2", wrappers = [] },
     { crate = "curl", wrappers = [] },
     { crate = "isahc", wrappers = [] },
     { crate = "attohttpc", wrappers = [] },

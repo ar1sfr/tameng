@@ -9,11 +9,14 @@ publish.workspace = true
 
 [dependencies]
 # tameng-core depends on no other Tameng crate (scripts/check.sh enforces this).
+regex.workspace = true
+rustix.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 
 [dev-dependencies]
 proptest.workspace = true
+tameng-fixtures.workspace = true
 
 [lints]
 workspace = true

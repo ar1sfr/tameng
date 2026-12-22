@@ -4,17 +4,26 @@
 //! only**: it reads directory listings and file types, never file content. It
 //! never follows symbolic links and ignores special files such as FIFOs.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
+use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use crate::{BudgetLimit, BudgetLimits, Ecosystem, EcosystemId, ProjectPath};
+use crate::access::{DirHandle, Kind};
+use crate::{BudgetLimit, Ecosystem, EcosystemId, ProjectPath, ScanEnv};
 
-/// The directory being scanned: absolute, canonical, and a directory.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The directory being scanned. It is opened once; everything in it is reached
+/// through this open handle (design §16.2).
 pub struct ScanRoot {
     path: PathBuf,
+    handle: DirHandle,
+}
+
+impl fmt::Debug for ScanRoot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ScanRoot(..)")
+    }
 }
 
 /// Why a scan root could not be used. Messages never contain the path: the
@@ -28,28 +37,31 @@ pub enum ScanRootError {
     #[error("the path to scan is not a directory")]
     NotADirectory,
     /// Another I/O error, such as missing permission.
-    #[error("the directory to scan could not be opened")]
-    Io(#[source] io::Error),
+    #[error("the directory to scan could not be opened: {0}")]
+    Io(io::ErrorKind),
 }
 
 impl ScanRoot {
     /// Canonicalises `path` (resolving `..` and symbolic links once, here) and
-    /// checks that it is a directory.
+    /// opens it.
     pub fn open(path: &Path) -> Result<Self, ScanRootError> {
-        let path = fs::canonicalize(path).map_err(|e| match e.kind() {
+        let error = |e: io::Error| match e.kind() {
             io::ErrorKind::NotFound => ScanRootError::NotFound,
-            _ => ScanRootError::Io(e),
-        })?;
-        let metadata = fs::metadata(&path).map_err(ScanRootError::Io)?;
-        if !metadata.is_dir() {
-            return Err(ScanRootError::NotADirectory);
-        }
-        Ok(Self { path })
+            io::ErrorKind::NotADirectory => ScanRootError::NotADirectory,
+            kind => ScanRootError::Io(kind),
+        };
+        let path = fs::canonicalize(path).map_err(error)?;
+        let handle = DirHandle::open_root(&path).map_err(error)?;
+        Ok(Self { path, handle })
     }
 
-    /// The canonical path.
+    /// The canonical path. It is the user's own input, not project data.
     pub fn as_path(&self) -> &Path {
         &self.path
+    }
+
+    pub(crate) fn handle(&self) -> &DirHandle {
+        &self.handle
     }
 }
 
@@ -64,10 +76,25 @@ pub enum Incompleteness {
         /// How many.
         count: u64,
     },
-    /// Project detection was incomplete, so build manifests may be missing.
+    /// The kind of some directory entries could not be determined.
+    UnreadableEntries {
+        /// How many.
+        count: u64,
+    },
+    /// Some files could not be read, or were too large.
+    SkippedFiles {
+        /// How many.
+        count: u64,
+    },
+    /// The walk was incomplete, so files or build manifests may be missing.
     ProjectDetection,
     /// A dependency graph is partial, or an ecosystem failed to resolve.
     DependencyResolution,
+    /// Some build manifests are in no dependency graph.
+    UnresolvedManifests {
+        /// How many.
+        count: u64,
+    },
 }
 
 /// Whether a result is complete.
@@ -125,8 +152,14 @@ pub struct ProjectInventory {
     pub manifests: Vec<DetectedManifest>,
     /// Recognised but unsupported manifests, sorted by path.
     pub unsupported: Vec<UnsupportedManifest>,
+    /// Every regular file that was seen, sorted by path. Detectors use this list
+    /// instead of walking the tree again.
+    pub files: Vec<ProjectPath>,
     /// Symbolic links that were not followed (O-11).
     pub skipped_symlinks: u64,
+    /// Directories that were not entered: see [`SKIPPED_DIRECTORIES`] and
+    /// [`BUILD_OUTPUT_DIRECTORIES`].
+    pub skipped_directories: u64,
     /// Whether the walk covered the whole tree.
     pub completeness: Completeness,
 }
@@ -171,217 +204,277 @@ pub const UNSUPPORTED_MANIFESTS: &[(&str, &[&str])] = &[
     ("Composer (PHP)", &["composer.json"]),
 ];
 
-/// Directories that detection does not enter (O-9): version-control data,
-/// build output and downloaded dependencies. `target/` in particular can hold
-/// copies of third-party `pom.xml` files.
-pub const SKIPPED_DIRECTORIES: &[&str] = &[".git", "target", "build", "node_modules", ".gradle"];
+/// Directories that are never entered (O-9): version-control data and
+/// downloaded dependencies.
+pub const SKIPPED_DIRECTORIES: &[&str] = &[".git", "node_modules", ".gradle"];
 
-/// Walks the scan root and lists build manifests (design §15.3).
+/// Directories that are not entered when they are next to a build manifest,
+/// where they hold build output, such as copies of third-party `pom.xml` files.
+/// Elsewhere they are ordinary: `com/example/build` is a Java package (O-16).
+pub const BUILD_OUTPUT_DIRECTORIES: &[&str] = &["target", "build"];
+
+/// Walks the scan root and lists its files and build manifests (design §15.3,
+/// §16.2, §16.3).
 ///
 /// Only a failure to list the scan root itself is an error. Everything else
-/// that is skipped (deep directories, too many files, unreadable directories)
+/// that is skipped (deep directories, too many entries, unreadable directories)
 /// makes the inventory partial, with the reasons.
 pub fn detect_projects(
-    root: &ScanRoot,
-    limits: &BudgetLimits,
+    env: &ScanEnv<'_>,
     ecosystems: &[&dyn Ecosystem],
-) -> Result<ProjectInventory, io::Error> {
+) -> Result<ProjectInventory, io::ErrorKind> {
     let mut walk = Walk {
-        root: root.as_path(),
-        limits,
+        env,
         ecosystems,
-        files_seen: 0,
-        skipped_symlinks: 0,
         unreadable_dirs: 0,
+        unreadable_entries: 0,
         reasons: Vec::new(),
-        manifests: Vec::new(),
-        unsupported: Vec::new(),
+        inventory: ProjectInventory {
+            manifests: Vec::new(),
+            unsupported: Vec::new(),
+            files: Vec::new(),
+            skipped_symlinks: 0,
+            skipped_directories: 0,
+            completeness: Completeness::Complete,
+        },
     };
 
-    // The root must be listable; anything below it may fail without
-    // stopping the scan.
-    let root_entries = sorted_entries(root.as_path())?;
-    // Depth-first, in name order. The stack holds directories still to visit.
-    let mut stack: Vec<(PathBuf, u64)> = Vec::new();
-    walk.visit(root_entries, 1, &mut stack);
-    while let Some((dir, depth)) = stack.pop() {
-        if walk.files_exhausted() {
-            // Directories remain unvisited, so files may have been missed.
-            walk.reasons
-                .push(Incompleteness::LimitReached(BudgetLimit::Files));
+    // Depth-first, in name order. Each level keeps its directory open, because
+    // the next one is opened from it. The root must be listable; anything
+    // below it may fail without stopping the scan.
+    let root = env.root().handle();
+    let mut levels: Vec<Level> = Vec::new();
+    match walk.list(root, Path::new("")).map_err(|e| e.kind())? {
+        Listing::Subdirectories(names) => levels.push(Level {
+            handle: None,
+            path: PathBuf::new(),
+            names: names.into_iter(),
+        }),
+        Listing::BudgetUsedUp => {}
+    }
+    loop {
+        // The depth of the names in the last level: 1 directly in the root.
+        let depth = u64::try_from(levels.len()).unwrap_or(u64::MAX);
+        let Some(level) = levels.last_mut() else {
             break;
+        };
+        let Some(name) = level.names.next() else {
+            levels.pop();
+            continue;
+        };
+        if depth >= env.config().budget.max_dir_depth {
+            walk.reasons
+                .push(Incompleteness::LimitReached(BudgetLimit::DirDepth));
+            levels.pop();
+            continue;
         }
-        match sorted_entries(&dir) {
-            Ok(entries) => walk.visit(entries, depth + 1, &mut stack),
+        let path = level.path.join(&name);
+        let parent = level.handle.as_ref().unwrap_or(root);
+        let listed = parent
+            .open_dir(&name)
+            .and_then(|handle| Ok((walk.list(&handle, &path)?, handle)));
+        match listed {
+            Ok((Listing::Subdirectories(names), handle)) => levels.push(Level {
+                handle: Some(handle),
+                path,
+                names: names.into_iter(),
+            }),
+            Ok((Listing::BudgetUsedUp, _)) => break,
             Err(_) => walk.unreadable_dirs += 1,
         }
     }
-
-    let mut reasons = walk.reasons;
-    if walk.unreadable_dirs > 0 {
-        reasons.push(Incompleteness::UnreadableDirectories {
-            count: walk.unreadable_dirs,
-        });
-    }
-    let mut manifests = walk.manifests;
-    manifests.sort_by(|a, b| a.path.cmp(&b.path));
-    let mut unsupported = walk.unsupported;
-    unsupported.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(ProjectInventory {
-        manifests,
-        unsupported,
-        skipped_symlinks: walk.skipped_symlinks,
-        completeness: Completeness::from_reasons(reasons),
-    })
+    Ok(walk.finish())
 }
 
-/// The state of one detection walk.
+/// One open directory on the way down, with the subdirectories still to visit.
+struct Level {
+    /// `None` for the scan root, whose handle belongs to [`ScanRoot`].
+    handle: Option<DirHandle>,
+    path: PathBuf,
+    names: std::vec::IntoIter<OsString>,
+}
+
+/// The result of listing one directory.
+enum Listing {
+    /// Listed; these subdirectories should be entered, in this order.
+    Subdirectories(Vec<OsString>),
+    /// The entry budget ran out in this directory.
+    BudgetUsedUp,
+}
+
+/// The state of one walk.
 struct Walk<'a> {
-    root: &'a Path,
-    limits: &'a BudgetLimits,
+    env: &'a ScanEnv<'a>,
     ecosystems: &'a [&'a dyn Ecosystem],
-    files_seen: u64,
-    skipped_symlinks: u64,
     unreadable_dirs: u64,
+    unreadable_entries: u64,
     reasons: Vec<Incompleteness>,
-    manifests: Vec<DetectedManifest>,
-    unsupported: Vec<UnsupportedManifest>,
+    inventory: ProjectInventory,
+}
+
+/// Who knows a manifest name.
+enum Claim {
+    Supported(EcosystemId),
+    Unsupported(&'static str),
 }
 
 impl Walk<'_> {
-    fn files_exhausted(&self) -> bool {
-        self.files_seen >= self.limits.max_files
-    }
+    /// Lists one directory and records its files.
+    fn list(&mut self, dir: &DirHandle, path: &Path) -> io::Result<Listing> {
+        let mut entries = Vec::new();
+        for entry in dir.entries()? {
+            let entry = entry?;
+            // Charged before it is stored, so a huge directory cannot fill the
+            // memory first (G-4).
+            if !self.env.usage().charge_entry(&self.env.config().budget) {
+                self.budget_used_up(dir, path);
+                return Ok(Listing::BudgetUsedUp);
+            }
+            entries.push(entry);
+        }
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
 
-    /// Handles the entries of one directory. `depth` is the depth of the
-    /// entries themselves: 1 for entries directly in the scan root.
-    fn visit(&mut self, entries: Vec<Entry>, depth: u64, stack: &mut Vec<(PathBuf, u64)>) {
+        let has_manifest = entries
+            .iter()
+            .any(|(name, kind)| *kind == Some(Kind::File) && self.claim(name).is_some());
         let mut subdirectories = Vec::new();
-        for entry in entries {
-            match entry.kind {
-                Kind::Symlink => self.skipped_symlinks += 1,
-                Kind::Other => {}
-                Kind::Directory => {
-                    if is_skipped_directory(&entry.name) {
-                        continue;
+        for (name, kind) in entries {
+            match kind {
+                Some(Kind::File) => self.record_file(&name, path),
+                Some(Kind::Directory) => {
+                    let listed = |names: &[&str]| names.iter().any(|n| name == *n);
+                    if listed(SKIPPED_DIRECTORIES)
+                        || (has_manifest && listed(BUILD_OUTPUT_DIRECTORIES))
+                    {
+                        self.inventory.skipped_directories += 1;
+                    } else {
+                        subdirectories.push(name);
                     }
-                    if depth >= self.limits.max_dir_depth {
-                        self.reasons
-                            .push(Incompleteness::LimitReached(BudgetLimit::DirDepth));
-                        continue;
-                    }
-                    subdirectories.push(entry.path);
                 }
-                Kind::File => {
-                    if self.files_exhausted() {
-                        self.reasons
-                            .push(Incompleteness::LimitReached(BudgetLimit::Files));
-                        return;
-                    }
-                    self.files_seen += 1;
-                    self.classify(&entry.name, &entry.path);
-                }
+                Some(Kind::Symlink) => self.inventory.skipped_symlinks += 1,
+                Some(Kind::Other) => {}
+                None => self.unreadable_entries += 1,
             }
         }
-        // Pushed in reverse so that the first name is visited first.
-        for dir in subdirectories.into_iter().rev() {
-            stack.push((dir, depth));
+        Ok(Listing::Subdirectories(subdirectories))
+    }
+
+    /// The system lists names in no fixed order, so the names seen so far would
+    /// differ between machines. They are discarded, and only the known manifest
+    /// names are looked up (design §16.3).
+    fn budget_used_up(&mut self, dir: &DirHandle, path: &Path) {
+        self.reasons
+            .push(Incompleteness::LimitReached(BudgetLimit::Entries));
+        let supported = self.ecosystems.iter().flat_map(|e| e.manifest_names());
+        let unsupported = UNSUPPORTED_MANIFESTS.iter().flat_map(|(_, names)| *names);
+        let mut names: Vec<&str> = supported.chain(unsupported).copied().collect();
+        names.sort_unstable();
+        names.dedup();
+        for name in names.into_iter().map(OsStr::new) {
+            if matches!(dir.kind_of(name), Ok(Kind::File)) {
+                self.record_file(name, path);
+            }
         }
     }
 
-    /// Records the file if its name is a known manifest.
-    fn classify(&mut self, name: &OsString, path: &Path) {
-        let Some(name) = name.to_str() else {
-            return; // no manifest name is non-UTF-8
+    /// Records a file, and also as a manifest if its name is a known one.
+    fn record_file(&mut self, name: &OsStr, directory: &Path) {
+        let Ok(path) = ProjectPath::from_relative(&directory.join(name)) else {
+            self.unreadable_entries += 1; // cannot happen for a listed name
+            return;
         };
-        let Ok(project_path) = ProjectPath::from_scan_root(self.root, path) else {
-            return; // cannot happen for paths built from the root; skipped if it does
-        };
-        if let Some(ecosystem) = self
+        match self.claim(name) {
+            Some(Claim::Supported(ecosystem)) => self.inventory.manifests.push(DetectedManifest {
+                ecosystem,
+                path: path.clone(),
+            }),
+            Some(Claim::Unsupported(label)) => {
+                self.inventory.unsupported.push(UnsupportedManifest {
+                    label,
+                    path: path.clone(),
+                });
+            }
+            None => {}
+        }
+        self.inventory.files.push(path);
+    }
+
+    fn claim(&self, name: &OsStr) -> Option<Claim> {
+        let name = name.to_str()?; // no manifest name is non-UTF-8
+        if let Some(e) = self
             .ecosystems
             .iter()
             .find(|e| e.manifest_names().contains(&name))
         {
-            self.manifests.push(DetectedManifest {
-                ecosystem: ecosystem.id(),
-                path: project_path,
-            });
-        } else if let Some((label, _)) = UNSUPPORTED_MANIFESTS
+            return Some(Claim::Supported(e.id()));
+        }
+        UNSUPPORTED_MANIFESTS
             .iter()
             .find(|(_, names)| names.contains(&name))
-        {
-            self.unsupported.push(UnsupportedManifest {
-                label,
-                path: project_path,
+            .map(|(label, _)| Claim::Unsupported(label))
+    }
+
+    fn finish(self) -> ProjectInventory {
+        let mut reasons = self.reasons;
+        if self.unreadable_dirs > 0 {
+            reasons.push(Incompleteness::UnreadableDirectories {
+                count: self.unreadable_dirs,
             });
         }
+        if self.unreadable_entries > 0 {
+            reasons.push(Incompleteness::UnreadableEntries {
+                count: self.unreadable_entries,
+            });
+        }
+        let mut inventory = self.inventory;
+        inventory.manifests.sort_by(|a, b| a.path.cmp(&b.path));
+        inventory.unsupported.sort_by(|a, b| a.path.cmp(&b.path));
+        inventory.files.sort();
+        inventory.completeness = Completeness::from_reasons(reasons);
+        inventory
     }
-}
-
-fn is_skipped_directory(name: &OsString) -> bool {
-    name.to_str()
-        .is_some_and(|n| SKIPPED_DIRECTORIES.contains(&n))
-}
-
-/// What a directory entry is, without following symbolic links.
-enum Kind {
-    File,
-    Directory,
-    Symlink,
-    /// FIFOs, sockets, devices: never opened.
-    Other,
-}
-
-struct Entry {
-    name: OsString,
-    path: PathBuf,
-    kind: Kind,
-}
-
-/// Lists a directory, sorted by name. Entries whose type cannot be read are
-/// treated as `Other` and skipped.
-fn sorted_entries(dir: &Path) -> io::Result<Vec<Entry>> {
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(dir)? {
-        let entry = entry?;
-        // `DirEntry::file_type` does not follow symbolic links: it describes
-        // the link itself, like `symlink_metadata`.
-        let kind = match entry.file_type() {
-            Ok(t) if t.is_symlink() => Kind::Symlink,
-            Ok(t) if t.is_dir() => Kind::Directory,
-            Ok(t) if t.is_file() => Kind::File,
-            _ => Kind::Other,
-        };
-        entries.push(Entry {
-            name: entry.file_name(),
-            path: entry.path(),
-            kind,
-        });
-    }
-    entries.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(entries)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testutil::{FakeEcosystem, TempDir};
+    use crate::{BudgetLimits, Config};
+    use tameng_fixtures::hostile;
 
     fn maven() -> FakeEcosystem {
         FakeEcosystem::maven()
     }
 
+    fn detect_in(path: &Path, limits: &BudgetLimits) -> ProjectInventory {
+        let root = ScanRoot::open(path).unwrap();
+        let config = Config {
+            budget: *limits,
+            ..Config::default()
+        };
+        detect_projects(&ScanEnv::new(&root, &config), &[&maven()]).unwrap()
+    }
+
     fn detect(dir: &TempDir, limits: &BudgetLimits) -> ProjectInventory {
-        let root = ScanRoot::open(&dir.0).unwrap();
-        let eco = maven();
-        detect_projects(&root, limits, &[&eco]).unwrap()
+        detect_in(&dir.0, limits)
+    }
+
+    fn entry_limit(max_entries: u64) -> BudgetLimits {
+        BudgetLimits {
+            max_entries,
+            ..BudgetLimits::default()
+        }
     }
 
     fn paths(inv: &ProjectInventory) -> Vec<String> {
         inv.manifests
             .iter()
-            .map(|m| format!("{:?}", m.path))
+            .map(|m| String::from_utf8(m.path.as_bytes().to_vec()).unwrap())
             .collect()
+    }
+
+    fn partial(reason: Incompleteness) -> Completeness {
+        Completeness::from_reasons(vec![reason])
     }
 
     #[test]
@@ -414,10 +507,10 @@ mod tests {
         assert_eq!(
             paths(&inv),
             [
-                "ProjectPath(\"backend/module-a/pom.xml\")",
-                "ProjectPath(\"backend/module-b/pom.xml\")",
-                "ProjectPath(\"backend/pom.xml\")",
-                "ProjectPath(\"pom.xml\")",
+                "backend/module-a/pom.xml",
+                "backend/module-b/pom.xml",
+                "backend/pom.xml",
+                "pom.xml",
             ]
         );
         assert!(
@@ -439,8 +532,22 @@ mod tests {
             dir.touch(&format!("app/{name}/lib/pom.xml"));
         }
         let inv = detect(&dir, &BudgetLimits::default());
-        assert!(inv.manifests.is_empty(), "{:?}", paths(&inv));
+        assert!(inv.manifests.is_empty() && inv.files.is_empty());
+        assert_eq!(inv.skipped_directories, 6);
         assert!(inv.completeness.is_complete());
+    }
+
+    #[test]
+    fn build_output_is_skipped_only_next_to_a_manifest() {
+        let dir = TempDir::new("output");
+        dir.touch("pom.xml");
+        dir.touch("target/classes/pom.xml");
+        dir.touch("src/com/example/build/Tool.java");
+        dir.touch("src/com/example/target/Goal.java");
+        let inv = detect(&dir, &BudgetLimits::default());
+        assert_eq!(paths(&inv), ["pom.xml"]);
+        assert_eq!(inv.files.len(), 3);
+        assert_eq!(inv.skipped_directories, 1);
     }
 
     #[test]
@@ -465,7 +572,8 @@ mod tests {
         dir.touch("package.json");
         let root = ScanRoot::open(&dir.0).unwrap();
         let npm = FakeEcosystem::new(EcosystemId::Maven, &["package.json"]);
-        let inv = detect_projects(&root, &BudgetLimits::default(), &[&npm]).unwrap();
+        let config = Config::default();
+        let inv = detect_projects(&ScanEnv::new(&root, &config), &[&npm]).unwrap();
         assert_eq!(inv.manifests.len(), 1);
         assert!(inv.unsupported.is_empty());
     }
@@ -480,7 +588,7 @@ mod tests {
             ..BudgetLimits::default()
         };
         let inv = detect(&dir, &limits);
-        assert_eq!(paths(&inv), ["ProjectPath(\"a/pom.xml\")"]);
+        assert_eq!(paths(&inv), ["a/pom.xml"]);
         assert_eq!(
             inv.completeness,
             Completeness::Partial {
@@ -490,58 +598,73 @@ mod tests {
     }
 
     #[test]
-    fn file_limit_marks_the_inventory_partial() {
-        let dir = TempDir::new("files");
-        dir.touch("a.txt");
-        dir.touch("b.txt");
-        dir.touch("pom.xml");
+    fn a_leaf_at_the_depth_limit_is_complete() {
+        let dir = TempDir::new("leaf");
+        dir.touch("a/pom.xml");
         let limits = BudgetLimits {
-            max_files: 2,
+            max_dir_depth: 2,
             ..BudgetLimits::default()
         };
-        let inv = detect(&dir, &limits);
-        assert!(inv.manifests.is_empty());
+        assert!(detect(&dir, &limits).completeness.is_complete());
+        let deep = hostile::deep_tree(70).unwrap();
+        let inv = detect_in(&deep.project(), &BudgetLimits::default());
         assert_eq!(
             inv.completeness,
-            Completeness::Partial {
-                reasons: vec![Incompleteness::LimitReached(BudgetLimit::Files)]
-            }
+            partial(Incompleteness::LimitReached(BudgetLimit::DirDepth))
         );
     }
 
-    #[cfg(unix)]
+    /// G-4: every entry counts, and an exact fit is still complete.
     #[test]
-    fn symlinks_are_never_followed_and_are_counted() {
-        use std::os::unix::fs::symlink;
-        let outside = TempDir::new("outside");
-        outside.touch("pom.xml");
-        let dir = TempDir::new("links");
-        dir.touch("real/pom.xml");
-        symlink(&outside.0, dir.0.join("to-outside")).unwrap();
-        symlink(dir.0.join("real"), dir.0.join("to-inside")).unwrap();
-        symlink(dir.0.join("real/pom.xml"), dir.0.join("pom.xml")).unwrap();
-        let inv = detect(&dir, &BudgetLimits::default());
-        assert_eq!(paths(&inv), ["ProjectPath(\"real/pom.xml\")"]);
-        assert_eq!(inv.skipped_symlinks, 3);
+    fn empty_directories_count_towards_the_budget() {
+        let scene = hostile::many_directories(300).unwrap();
+        let inv = detect_in(&scene.project(), &entry_limit(299));
+        assert_eq!(
+            inv.completeness,
+            partial(Incompleteness::LimitReached(BudgetLimit::Entries))
+        );
+        let inv = detect_in(&scene.project(), &entry_limit(300));
         assert!(inv.completeness.is_complete());
     }
 
-    #[cfg(unix)]
+    /// G-6: a manifest is found even if its directory does not fit the budget.
     #[test]
-    fn special_files_named_like_manifests_are_ignored() {
-        use std::os::unix::net::UnixListener;
-        let dir = TempDir::new("special");
-        let _socket = UnixListener::bind(dir.0.join("pom.xml")).unwrap();
-        // A FIFO would block a reader that opened it. `mkfifo` is used when
-        // available, because creating one from Rust needs `unsafe` or `libc`.
-        let fifo = dir.0.join("sub/pom.xml");
-        fs::create_dir_all(dir.0.join("sub")).unwrap();
-        let _ = std::process::Command::new("mkfifo").arg(&fifo).status();
-        let inv = detect(&dir, &BudgetLimits::default());
-        assert!(inv.manifests.is_empty());
+    fn manifests_are_looked_up_when_the_budget_runs_out() {
+        let scene = hostile::manifest_after_files(20).unwrap();
+        let inv = detect_in(&scene.project(), &entry_limit(5));
+        assert_eq!(paths(&inv), ["pom.xml"]);
+        assert_eq!(inv.files.len(), 1, "names from a partial listing were kept");
+        assert!(!inv.completeness.is_complete());
     }
 
-    #[cfg(unix)]
+    /// G-7.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn names_that_are_not_utf8_stay_distinct() {
+        let scene = hostile::non_utf8_names().unwrap();
+        let inv = detect_in(&scene.project(), &BudgetLimits::default());
+        assert_eq!(inv.manifests.len(), 2);
+        assert_ne!(inv.manifests[0].path, inv.manifests[1].path);
+    }
+
+    #[test]
+    fn symlinks_are_never_followed_and_are_counted() {
+        let scene = hostile::links().unwrap();
+        let inv = detect_in(&scene.project(), &BudgetLimits::default());
+        assert_eq!(paths(&inv), ["pom.xml"]);
+        assert_eq!((inv.files.len(), inv.skipped_symlinks), (1, 5));
+        assert!(inv.completeness.is_complete());
+    }
+
+    #[test]
+    fn special_files_named_like_manifests_are_ignored() {
+        let scene = hostile::special_manifests().unwrap();
+        let inv = detect_in(&scene.project(), &BudgetLimits::default());
+        assert!(inv.manifests.is_empty() && inv.files.is_empty());
+    }
+
+    /// Permission bits do not stop the root user, so this test would prove
+    /// nothing there. It fails instead of passing silently (G-9).
     #[test]
     fn unreadable_directories_mark_the_inventory_partial() {
         use std::os::unix::fs::PermissionsExt;
@@ -549,16 +672,13 @@ mod tests {
         let locked = dir.mkdir("locked");
         dir.touch("locked/pom.xml");
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
-        let readable = fs::read_dir(&locked).is_ok(); // true when running as root
+        let readable = fs::read_dir(&locked).is_ok();
         let inv = detect(&dir, &BudgetLimits::default());
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
-        if !readable {
-            assert_eq!(
-                inv.completeness,
-                Completeness::Partial {
-                    reasons: vec![Incompleteness::UnreadableDirectories { count: 1 }]
-                }
-            );
-        }
+        assert!(!readable, "run the tests as an ordinary user, not as root");
+        assert_eq!(
+            inv.completeness,
+            partial(Incompleteness::UnreadableDirectories { count: 1 })
+        );
     }
 }

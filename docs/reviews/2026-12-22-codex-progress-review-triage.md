@@ -5,7 +5,7 @@
 | **Date** | 2026-12-22 |
 | **Review** | [2026-12-22-codex-progress-review.md](2026-12-22-codex-progress-review.md) |
 | **Triage by** | Claude (assessment), project owner (decisions) |
-| **Result** | All 20 findings accepted, two with a lower severity. None is fixed in code yet: each is assigned to a plan step (plan v1.4). |
+| **Result** | All 20 findings accepted, two with a lower severity. Each is assigned to a plan step (plan v1.4). Update: the P2.6 findings are fixed in code (G-2 to G-7, G-9, the P2.6 parts of G-8, G-12 and G-13); the owner closed P2.6 on 2026-12-22. |
 
 The first triage ([2026-12-19](2026-12-19-codex-review-triage.md)) recorded F-1 to F-28 as applied. This review shows that several were applied only in part. The findings below name them.
 

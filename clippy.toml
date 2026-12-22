@@ -2,3 +2,14 @@
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
+
+# Scanning never touches the network (ADR-008 D5). deny.toml covers crates; this
+# covers the standard library. tameng-vulndb and tameng-ai may allow it locally.
+disallowed-types = [
+    { path = "std::net::TcpStream", reason = "no network access (ADR-008 D5)" },
+    { path = "std::net::TcpListener", reason = "no network access (ADR-008 D5)" },
+    { path = "std::net::UdpSocket", reason = "no network access (ADR-008 D5)" },
+]
+disallowed-methods = [
+    { path = "std::net::ToSocketAddrs::to_socket_addrs", reason = "DNS lookup (ADR-008 D5)" },
+]

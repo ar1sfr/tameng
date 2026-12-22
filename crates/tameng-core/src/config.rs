@@ -10,20 +10,20 @@
 //! secret into the file by mistake, an error message will not repeat it.
 
 use std::ffi::OsString;
-use std::fs::File;
-use std::io::Read;
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{ErrorKind, Read};
+use std::ops::Range;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use toml::de::{DeTable, DeValue};
 
-use crate::BudgetLimits;
+use crate::sanitise::neutralise;
+use crate::{BudgetLimits, ScanRoot};
 
 /// The largest configuration file Tameng reads.
 pub const MAX_CONFIG_BYTES: u64 = 64 * 1024;
-
-/// Key names longer than this are not repeated in error messages: a pasted
-/// secret can also form a valid TOML key.
-const MAX_SHOWN_KEY_CHARS: usize = 40;
 
 /// Report language (ADR-007 D6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
@@ -119,32 +119,50 @@ pub enum ConfigSource {
 }
 
 /// Why the configuration could not be loaded. No variant contains content
-/// from the file (design §8, ADR-008 D4.5).
+/// from the file (design §8, ADR-008 D4.5). Paths are shown as the user gave
+/// them, never as resolved: a link may lead to a name chosen by a project.
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
     /// The file given with `--config` does not exist.
-    #[error("configuration file not found: {}", path.display())]
+    #[error("configuration file not found: {}", shown(path))]
     NotFound {
         /// The file.
         path: PathBuf,
     },
+    /// It is a symbolic link, or in one, that leads nowhere.
+    #[error(
+        "configuration file {} is a symbolic link to a file that does not exist",
+        shown(path)
+    )]
+    DanglingLink {
+        /// The file.
+        path: PathBuf,
+    },
+    /// The file was replaced while it was being opened.
+    #[error(
+        "configuration file {} changed while it was being opened; try again",
+        shown(path)
+    )]
+    Changed {
+        /// The file.
+        path: PathBuf,
+    },
     /// The file could not be read.
-    #[error("cannot read configuration file {}", path.display())]
+    #[error("cannot read configuration file {}: {kind}", shown(path))]
     Io {
         /// The file.
         path: PathBuf,
-        /// The operating-system error.
-        #[source]
-        source: std::io::Error,
+        /// The kind of the operating-system error.
+        kind: ErrorKind,
     },
     /// The path is not a regular file.
-    #[error("configuration path is not a regular file: {}", path.display())]
+    #[error("configuration path is not a regular file: {}", shown(path))]
     NotAFile {
         /// The path.
         path: PathBuf,
     },
     /// The file is larger than [`MAX_CONFIG_BYTES`].
-    #[error("configuration file {} is larger than {limit} bytes", path.display())]
+    #[error("configuration file {} is larger than {limit} bytes", shown(path))]
     TooLarge {
         /// The file.
         path: PathBuf,
@@ -152,13 +170,16 @@ pub enum ConfigError {
         limit: u64,
     },
     /// The file is not UTF-8.
-    #[error("configuration file {} is not valid UTF-8", path.display())]
+    #[error("configuration file {} is not valid UTF-8", shown(path))]
     NotUtf8 {
         /// The file.
         path: PathBuf,
     },
     /// The file is not valid TOML.
-    #[error("configuration file {} has invalid TOML syntax at line {line}, column {column}", path.display())]
+    #[error(
+        "configuration file {} has invalid TOML syntax at line {line}, column {column}",
+        shown(path)
+    )]
     Parse {
         /// The file.
         path: PathBuf,
@@ -167,21 +188,24 @@ pub enum ConfigError {
         /// Column in characters, from 1.
         column: usize,
     },
-    /// A setting Tameng does not know, e.g. a typo.
-    #[error("unknown setting {} in configuration file {}", key.as_deref().map_or_else(|| format!("(name not shown) in [{section}]"), |k| format!("`{k}`")), path.display())]
+    /// A setting Tameng does not know, e.g. a typo. The name is not repeated,
+    /// because a pasted secret can also form a valid TOML key (G-5).
+    #[error("unknown setting on line {line} of configuration file {}. Valid settings {place}: {}", shown(path), valid.join(", "))]
     UnknownKey {
         /// The file.
         path: PathBuf,
-        /// The section, or `top level`.
-        section: &'static str,
-        /// The full key name, unless it was too long to show safely.
-        key: Option<String>,
+        /// Line, from 1.
+        line: usize,
+        /// The section, e.g. `in [report]`.
+        place: &'static str,
+        /// The settings that exist there.
+        valid: &'static [&'static str],
     },
     /// The file contains an API key or another secret.
     #[error(
         "configuration file {} contains an API key or other secret setting; secrets do not belong there. \
          The OpenRouter API key is read only from the OPENROUTER_API_KEY environment variable",
-        path.display()
+        shown(path)
     )]
     SecretInConfig {
         /// The file.
@@ -189,22 +213,28 @@ pub enum ConfigError {
     },
     /// The file can be changed by other users.
     #[error(
-        "configuration file {} is writable by other users, so it is not used. Fix it with: chmod go-w {}",
-        path.display(),
-        path.display()
+        "configuration file {} is writable by other users, so it is not used. Fix it with: chmod go-w <file>",
+        shown(path)
     )]
     InsecurePermissions {
         /// The file.
         path: PathBuf,
     },
-    /// `--config` points into the scanned project.
-    #[error("configuration file {} is inside the scanned project; a project cannot configure Tameng", path.display())]
+    /// The file is inside the scanned project, possibly through a link.
+    #[error(
+        "configuration file {} is inside the scanned directory, and a project cannot configure Tameng. \
+         Scan the project's own directory, or keep the configuration elsewhere",
+        shown(path)
+    )]
     InsideScanRoot {
         /// The file.
         path: PathBuf,
     },
     /// A known setting has a value of the wrong type or outside its range.
-    #[error("invalid value for `{key}` in configuration file {}: expected {expected}", path.display())]
+    #[error(
+        "invalid value for `{key}` in configuration file {}: expected {expected}",
+        shown(path)
+    )]
     InvalidValue {
         /// The file.
         path: PathBuf,
@@ -215,45 +245,41 @@ pub enum ConfigError {
     },
 }
 
-/// Loads the user configuration (design §6.3).
-///
-/// - `explicit`: the path given with `--config`, if any. It must exist and must
-///   not lie inside `scan_root`.
-/// - Otherwise the standard location is used; a missing file means defaults.
-pub fn load_config(
-    explicit: Option<&Path>,
-    scan_root: &Path,
-) -> Result<(Config, ConfigSource), ConfigError> {
-    if let Some(path) = explicit {
-        let resolved = canonical(path)?;
-        let root = canonical(scan_root)?;
-        if resolved.starts_with(&root) {
-            return Err(ConfigError::InsideScanRoot { path: resolved });
-        }
-        let config = read_config_file(&resolved)?;
-        return Ok((config, ConfigSource::Explicit(resolved)));
-    }
-
-    let Some(path) = default_config_path() else {
-        return Ok((Config::default(), ConfigSource::Default));
-    };
-    if !path.exists() {
-        return Ok((Config::default(), ConfigSource::Default));
-    }
-    let config = read_config_file(&path)?;
-    Ok((config, ConfigSource::File(path)))
+/// A path in a message, without characters that control a terminal.
+fn shown(path: &Path) -> String {
+    neutralise(path.as_os_str().as_bytes())
 }
 
-fn canonical(path: &Path) -> Result<PathBuf, ConfigError> {
-    path.canonicalize().map_err(|source| match source.kind() {
-        std::io::ErrorKind::NotFound => ConfigError::NotFound {
-            path: path.to_path_buf(),
-        },
-        _ => ConfigError::Io {
-            path: path.to_path_buf(),
-            source,
-        },
-    })
+/// Loads the user configuration (design §6.3, §16.4).
+///
+/// - `explicit`: the path given with `--config`, if any. It must exist.
+/// - Otherwise the standard location is used; a missing file means defaults.
+///
+/// Links are followed, because many users keep such files in another directory.
+/// The file must not be inside the scan root, wherever a link leads.
+pub fn load_config(
+    explicit: Option<&Path>,
+    scan_root: &ScanRoot,
+) -> Result<(Config, ConfigSource), ConfigError> {
+    if let Some(path) = explicit {
+        let config = read_config_file(path, scan_root)?;
+        return Ok((config, ConfigSource::Explicit(path.to_path_buf())));
+    }
+    load_default(default_config_path(), scan_root)
+}
+
+fn load_default(
+    path: Option<PathBuf>,
+    scan_root: &ScanRoot,
+) -> Result<(Config, ConfigSource), ConfigError> {
+    let Some(path) = path else {
+        return Ok((Config::default(), ConfigSource::Default));
+    };
+    match read_config_file(&path, scan_root) {
+        Ok(config) => Ok((config, ConfigSource::File(path))),
+        Err(ConfigError::NotFound { .. }) => Ok((Config::default(), ConfigSource::Default)),
+        Err(error) => Err(error),
+    }
 }
 
 /// The standard location of the configuration file (ADR-008 D1).
@@ -285,67 +311,92 @@ fn config_path_from(
     Some(base.join("tameng").join("config.toml"))
 }
 
-fn read_config_file(path: &Path) -> Result<Config, ConfigError> {
-    let io_error = |source| ConfigError::Io {
-        path: path.to_path_buf(),
-        source,
+fn read_config_file(path: &Path, scan_root: &ScanRoot) -> Result<Config, ConfigError> {
+    let owned = || path.to_path_buf();
+    let io_error = |e: std::io::Error| ConfigError::Io {
+        path: owned(),
+        kind: e.kind(),
     };
-    let file = File::open(path).map_err(|source| match source.kind() {
-        std::io::ErrorKind::NotFound => ConfigError::NotFound {
-            path: path.to_path_buf(),
-        },
-        _ => io_error(source),
-    })?;
+    let file = open_config_file(path)?;
 
-    // Check the file we actually opened, not the path: the path could be
-    // replaced between a check and the open.
+    // Everything is checked on the open file, not on the path: the path could
+    // be replaced between a check and its use.
     let metadata = file.metadata().map_err(io_error)?;
     if !metadata.is_file() {
-        return Err(ConfigError::NotAFile {
-            path: path.to_path_buf(),
-        });
+        return Err(ConfigError::NotAFile { path: owned() });
     }
-    check_permissions(&metadata, path)?;
-    if metadata.len() > MAX_CONFIG_BYTES {
-        return Err(ConfigError::TooLarge {
-            path: path.to_path_buf(),
-            limit: MAX_CONFIG_BYTES,
-        });
+    // Where the file really is, and that this is still the open file.
+    let real = path.canonicalize().map_err(io_error)?;
+    if !same_file(&metadata, &real.metadata().map_err(io_error)?) {
+        return Err(ConfigError::Changed { path: owned() });
+    }
+    if real.starts_with(scan_root.as_path()) {
+        return Err(ConfigError::InsideScanRoot { path: owned() });
+    }
+    // 0o022: the "write" bits for group and others.
+    if metadata.permissions().mode() & 0o022 != 0 {
+        return Err(ConfigError::InsecurePermissions { path: owned() });
     }
 
     // Read at most one byte more than the limit, in case the file grew after
     // the size check.
+    let too_large = || ConfigError::TooLarge {
+        path: owned(),
+        limit: MAX_CONFIG_BYTES,
+    };
+    if metadata.len() > MAX_CONFIG_BYTES {
+        return Err(too_large());
+    }
     let mut bytes = Vec::new();
     file.take(MAX_CONFIG_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(io_error)?;
     if u64::try_from(bytes.len()).map_or(true, |n| n > MAX_CONFIG_BYTES) {
-        return Err(ConfigError::TooLarge {
-            path: path.to_path_buf(),
-            limit: MAX_CONFIG_BYTES,
-        });
+        return Err(too_large());
     }
-    let text = String::from_utf8(bytes).map_err(|_| ConfigError::NotUtf8 {
-        path: path.to_path_buf(),
-    })?;
+    let text = String::from_utf8(bytes).map_err(|_| ConfigError::NotUtf8 { path: owned() })?;
     parse_config(&text, path)
 }
 
-#[cfg(unix)]
-fn check_permissions(metadata: &std::fs::Metadata, path: &Path) -> Result<(), ConfigError> {
-    use std::os::unix::fs::PermissionsExt;
-    // 0o022: the "write" bits for group and others.
-    if metadata.permissions().mode() & 0o022 != 0 {
-        return Err(ConfigError::InsecurePermissions {
-            path: path.to_path_buf(),
-        });
-    }
-    Ok(())
+/// Opens the file without waiting: opening a FIFO normally blocks until some
+/// program writes to it.
+fn open_config_file(path: &Path) -> Result<File, ConfigError> {
+    let nonblocking = rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOCTTY;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(nonblocking.bits().cast_signed())
+        .open(path)
+        .map_err(|error| {
+            let path = path.to_path_buf();
+            match error.kind() {
+                ErrorKind::NotFound if has_dangling_link(&path) => {
+                    ConfigError::DanglingLink { path }
+                }
+                ErrorKind::NotFound => ConfigError::NotFound { path },
+                kind => ConfigError::Io { path, kind },
+            }
+        })
 }
 
-#[cfg(not(unix))]
-fn check_permissions(_metadata: &std::fs::Metadata, _path: &Path) -> Result<(), ConfigError> {
-    Ok(())
+/// Whether the path, or a directory on the way to it, is a link that leads
+/// nowhere. "The file does not exist" would then be misleading.
+fn has_dangling_link(path: &Path) -> bool {
+    path.ancestors()
+        .any(|p| p.symlink_metadata().is_ok_and(|m| m.is_symlink()) && p.metadata().is_err())
+}
+
+fn same_file(a: &Metadata, b: &Metadata) -> bool {
+    (a.dev(), a.ino()) == (b.dev(), b.ino())
+}
+
+const SECTIONS: &[&str] = &["[report]", "[database]", "[budget]"];
+const REPORT_KEYS: &[&str] = &["language", "formats"];
+const DATABASE_KEYS: &[&str] = &["stale_after_days"];
+
+/// The file being parsed, for error messages.
+struct Source<'a> {
+    path: &'a Path,
+    text: &'a str,
 }
 
 /// Parses the text of a configuration file.
@@ -368,19 +419,21 @@ fn parse_config(text: &str, path: &Path) -> Result<Config, ConfigError> {
         });
     }
 
+    let source = &Source { path, text };
     let mut config = Config::default();
-    for (key, value) in document.iter() {
-        let key = key.get_ref().as_ref();
+    for (name, value) in document.iter() {
+        let key_span = name.span();
+        let key = name.get_ref().as_ref();
         let value = value.get_ref();
         match key {
-            "report" => parse_report(section(value, "report", path)?, &mut config.report, path)?,
+            "report" => parse_report(section(value, "report", path)?, &mut config.report, source)?,
             "database" => parse_database(
                 section(value, "database", path)?,
                 &mut config.database,
-                path,
+                source,
             )?,
-            "budget" => parse_budget(section(value, "budget", path)?, &mut config.budget, path)?,
-            other => return Err(unknown_key(path, "top level", None, other)),
+            "budget" => parse_budget(section(value, "budget", path)?, &mut config.budget, source)?,
+            _ => return Err(unknown_key(source, key_span, "at the top level", SECTIONS)),
         }
     }
     Ok(config)
@@ -399,8 +452,9 @@ fn section<'a, 'i>(
 fn parse_report(
     table: &DeTable<'_>,
     report: &mut ReportConfig,
-    path: &Path,
+    source: &Source<'_>,
 ) -> Result<(), ConfigError> {
+    let path = source.path;
     for (key, value) in table.iter() {
         let value = value.get_ref();
         match key.get_ref().as_ref() {
@@ -433,7 +487,7 @@ fn parse_report(
                 }
                 report.formats = formats;
             }
-            other => return Err(unknown_key(path, "report", Some("report"), other)),
+            _ => return Err(unknown_key(source, key.span(), "in [report]", REPORT_KEYS)),
         }
     }
     Ok(())
@@ -442,8 +496,9 @@ fn parse_report(
 fn parse_database(
     table: &DeTable<'_>,
     database: &mut DatabaseConfig,
-    path: &Path,
+    source: &Source<'_>,
 ) -> Result<(), ConfigError> {
+    let path = source.path;
     for (key, value) in table.iter() {
         match key.get_ref().as_ref() {
             "stale_after_days" => {
@@ -453,7 +508,14 @@ fn parse_database(
                     .and_then(|days| u16::try_from(days).ok())
                     .ok_or_else(|| invalid(path, "database.stale_after_days", EXPECTED))?;
             }
-            other => return Err(unknown_key(path, "database", Some("database"), other)),
+            _ => {
+                return Err(unknown_key(
+                    source,
+                    key.span(),
+                    "in [database]",
+                    DATABASE_KEYS,
+                ));
+            }
         }
     }
     Ok(())
@@ -462,14 +524,20 @@ fn parse_database(
 fn parse_budget(
     table: &DeTable<'_>,
     budget: &mut BudgetLimits,
-    path: &Path,
+    source: &Source<'_>,
 ) -> Result<(), ConfigError> {
+    let path = source.path;
     for (key, value) in table.iter() {
         let name = key.get_ref().as_ref();
         // Look the key up in the fixed list, so the error message can name it
         // with a string from Tameng rather than one from the file.
         let Some(known) = BudgetLimits::KEYS.into_iter().find(|k| *k == name) else {
-            return Err(unknown_key(path, "budget", Some("budget"), name));
+            return Err(unknown_key(
+                source,
+                key.span(),
+                "in [budget]",
+                &BudgetLimits::KEYS,
+            ));
         };
         let number = integer(value.get_ref())
             .filter(|n| *n >= 1)
@@ -501,19 +569,17 @@ fn invalid(path: &Path, key: &str, expected: &'static str) -> ConfigError {
     }
 }
 
-fn unknown_key(path: &Path, section: &'static str, prefix: Option<&str>, key: &str) -> ConfigError {
-    let shown = (key.chars().count() <= MAX_SHOWN_KEY_CHARS
-        && key
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-    .then(|| match prefix {
-        Some(prefix) => format!("{prefix}.{key}"),
-        None => key.to_owned(),
-    });
+fn unknown_key(
+    source: &Source<'_>,
+    span: Range<usize>,
+    place: &'static str,
+    valid: &'static [&'static str],
+) -> ConfigError {
     ConfigError::UnknownKey {
-        path: path.to_path_buf(),
-        section,
-        key: shown,
+        path: source.path.to_path_buf(),
+        line: line_and_column(source.text, span.start).0,
+        place,
+        valid,
     }
 }
 
@@ -555,6 +621,7 @@ fn line_and_column(text: &str, offset: usize) -> (usize, usize) {
 mod tests {
     use super::*;
     use crate::testutil::TempDir;
+    use tameng_fixtures::hostile;
 
     const CANARY: &str = "sk-or-v1-CANARYCANARYCANARY";
 
@@ -584,34 +651,37 @@ mod tests {
         assert_eq!(config.database.stale_after_days, 14);
         assert_eq!(config.budget.max_file_bytes, 16_777_216);
         assert_eq!(config.budget.max_sast_call_depth, 16);
-        assert_eq!(config.budget.max_files, BudgetLimits::default().max_files);
-    }
-
-    #[test]
-    fn unknown_keys_are_errors() {
-        let error = parse("[report]\nlangauge = \"id\"\n").unwrap_err();
-        assert!(error.to_string().contains("`report.langauge`"), "{error}");
-        assert!(matches!(
-            parse("[reports]\n").unwrap_err(),
-            ConfigError::UnknownKey { .. }
-        ));
-        assert!(matches!(
-            parse("[budget]\nmax_nothing = 1\n").unwrap_err(),
-            ConfigError::UnknownKey { .. }
-        ));
-    }
-
-    #[test]
-    fn long_unknown_keys_are_not_shown() {
-        // Shaped like a real OpenRouter key: well over 40 characters.
-        let key = format!("{CANARY}{}", "0123456789".repeat(5));
-        let error = parse(&format!("[report]\n{key} = 1\n")).unwrap_err();
-        let message = error.to_string();
-        assert!(!message.contains("CANARY"), "{message}");
-        assert!(
-            message.contains("(name not shown) in [report]"),
-            "{message}"
+        assert_eq!(
+            config.budget.max_entries,
+            BudgetLimits::default().max_entries
         );
+    }
+
+    #[test]
+    fn unknown_keys_give_the_line_and_the_valid_settings() {
+        let message = |text: &str| parse(text).unwrap_err().to_string();
+        assert_eq!(
+            message("[report]\n\nlangauge = \"id\"\n"),
+            "unknown setting on line 3 of configuration file /home/u/.config/tameng/config.toml. \
+             Valid settings in [report]: language, formats"
+        );
+        assert!(
+            message("[reports]\n").ends_with("at the top level: [report], [database], [budget]")
+        );
+        assert!(message("[database]\nx = 1\n").ends_with("in [database]: stale_after_days"));
+        assert!(message("[budget]\nmax_nothing = 1\n").contains("max_evidence_bytes"));
+    }
+
+    /// G-5.
+    #[test]
+    fn unknown_keys_are_never_repeated() {
+        for key in [concat!("AKIA", "IOSCANARYCANARY1"), CANARY] {
+            for text in [format!("{key} = 1\n"), format!("[report]\n{key} = 1\n")] {
+                let error = parse(&text).unwrap_err();
+                assert!(matches!(error, ConfigError::UnknownKey { .. }));
+                assert!(!format!("{error} {error:?}").contains("CANARY"), "{error}");
+            }
+        }
     }
 
     #[test]
@@ -644,8 +714,8 @@ mod tests {
                 "[database]\nstale_after_days = 9999",
                 "database.stale_after_days",
             ),
-            ("[budget]\nmax_files = -5", "budget.max_files"),
-            ("[budget]\nmax_files = 1.5", "budget.max_files"),
+            ("[budget]\nmax_entries = -5", "budget.max_entries"),
+            ("[budget]\nmax_entries = 1.5", "budget.max_entries"),
             ("report = 1", "report"),
         ];
         for (text, key) in cases {
@@ -718,83 +788,135 @@ mod tests {
         assert_eq!(config_path_from(None, os(""), false), None);
     }
 
+    /// A directory with `config.toml`, and a scan root that is not above it.
+    fn setup(name: &str, content: &[u8], mode: u32) -> (TempDir, PathBuf, ScanRoot) {
+        let dir = TempDir::new(name);
+        let root = ScanRoot::open(&dir.mkdir("project")).unwrap();
+        let file = dir.write("config.toml", content, mode);
+        (dir, file, root)
+    }
+
     #[test]
     fn explicit_file_is_loaded() {
-        let dir = TempDir::new("explicit");
-        let project = dir.0.join("project");
-        std::fs::create_dir(&project).unwrap();
-        let file = dir.write("config.toml", b"[report]\nlanguage = \"id\"\n", 0o600);
-        let (config, source) = load_config(Some(&file), &project).unwrap();
+        let (_dir, file, root) = setup("explicit", b"[report]\nlanguage = \"id\"\n", 0o600);
+        let (config, source) = load_config(Some(&file), &root).unwrap();
         assert_eq!(config.report.language, Language::Id);
-        assert!(matches!(source, ConfigSource::Explicit(_)));
+        assert_eq!(source, ConfigSource::Explicit(file));
     }
 
     #[test]
-    fn explicit_file_inside_the_project_is_refused() {
+    fn a_file_inside_the_project_is_refused() {
         let dir = TempDir::new("inside");
         let file = dir.write("config.toml", b"", 0o600);
-        // The temporary directory itself plays the scanned project.
-        assert!(matches!(
-            load_config(Some(&file), &dir.0).unwrap_err(),
-            ConfigError::InsideScanRoot { .. }
-        ));
-        // Also through a `..` detour.
-        let sub = dir.0.join("sub");
-        std::fs::create_dir(&sub).unwrap();
-        let detour = sub.join("..").join("config.toml");
-        assert!(matches!(
-            load_config(Some(&detour), &dir.0).unwrap_err(),
-            ConfigError::InsideScanRoot { .. }
-        ));
+        let root = ScanRoot::open(&dir.0).unwrap(); // plays the scanned project
+        let detour = dir.mkdir("sub").join("..").join("config.toml");
+        for path in [file, detour] {
+            for result in [
+                load_config(Some(&path), &root),
+                load_default(Some(path.clone()), &root),
+            ] {
+                let error = result.unwrap_err();
+                assert!(matches!(error, ConfigError::InsideScanRoot { .. }));
+            }
+        }
+    }
+
+    /// G-3: a link to a valid file in the project, as default and explicit file.
+    #[test]
+    fn a_link_into_the_project_is_refused() {
+        let made = hostile::config_linked_into_project().unwrap();
+        let root = ScanRoot::open(&made.scene.project()).unwrap();
+        for result in [
+            load_config(Some(&made.config), &root),
+            load_default(Some(made.config.clone()), &root),
+        ] {
+            let error = result.unwrap_err();
+            assert!(matches!(error, ConfigError::InsideScanRoot { .. }));
+            // The name the link leads to is not shown.
+            assert!(!error.to_string().contains("tameng.toml"), "{error}");
+        }
+    }
+
+    /// G-3: opening the FIFO must not wait for a writer.
+    #[test]
+    fn a_fifo_is_refused_without_waiting() {
+        let made = hostile::config_is_fifo().unwrap();
+        let root = ScanRoot::open(&made.scene.project()).unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let config = made.config.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(load_default(Some(config), &root));
+        });
+        let result = receiver
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("loading the configuration waits for the FIFO");
+        assert!(matches!(result, Err(ConfigError::NotAFile { .. })));
     }
 
     #[test]
-    fn missing_explicit_file_is_an_error() {
-        let dir = TempDir::new("missing");
-        let error = load_config(Some(&dir.0.join("nope.toml")), &dir.0).unwrap_err();
-        assert!(matches!(error, ConfigError::NotFound { .. }), "{error:?}");
+    fn links_outside_the_project_are_followed() {
+        use std::os::unix::fs::symlink;
+        let (dir, file, root) = setup("dotfiles", b"[report]\nlanguage = \"id\"\n", 0o600);
+        let link = dir.0.join("link.toml");
+        symlink(&file, &link).unwrap();
+        let (config, _) = load_default(Some(link), &root).unwrap();
+        assert_eq!(config.report.language, Language::Id);
     }
 
-    #[cfg(unix)]
+    /// G-3: only a file that is really absent means defaults.
+    #[test]
+    fn a_missing_default_file_means_defaults_but_a_dangling_link_does_not() {
+        use std::os::unix::fs::symlink;
+        let (dir, _, root) = setup("missing", b"", 0o600);
+        let missing = dir.0.join("no/such/config.toml");
+        let (config, source) = load_default(Some(missing.clone()), &root).unwrap();
+        assert_eq!((config, source), (Config::default(), ConfigSource::Default));
+        let error = load_config(Some(&missing), &root).unwrap_err();
+        assert!(matches!(error, ConfigError::NotFound { .. }), "{error:?}");
+
+        symlink(dir.0.join("gone"), dir.0.join("dangling")).unwrap();
+        for path in ["dangling", "dangling/config.toml"] {
+            let error = load_default(Some(dir.0.join(path)), &root).unwrap_err();
+            assert!(matches!(error, ConfigError::DanglingLink { .. }), "{path}");
+        }
+    }
+
     #[test]
     fn writable_by_others_is_refused() {
-        let dir = TempDir::new("perms");
         for mode in [0o620, 0o602, 0o666] {
-            let file = dir.write("config.toml", b"", mode);
+            let (_dir, file, root) = setup("perms", b"", mode);
+            let error = read_config_file(&file, &root).unwrap_err();
             assert!(
-                matches!(
-                    read_config_file(&file).unwrap_err(),
-                    ConfigError::InsecurePermissions { .. }
-                ),
+                matches!(error, ConfigError::InsecurePermissions { .. }),
                 "{mode:o}"
             );
         }
-        let file = dir.write("config.toml", b"", 0o644);
-        assert!(read_config_file(&file).is_ok());
+        let (_dir, file, root) = setup("perms", b"", 0o644);
+        assert!(read_config_file(&file, &root).is_ok());
     }
 
     #[test]
     fn oversized_and_non_utf8_files_are_refused() {
-        let dir = TempDir::new("size");
         let big = vec![b'#'; usize::try_from(MAX_CONFIG_BYTES).unwrap() + 1];
-        let file = dir.write("big.toml", &big, 0o600);
-        assert!(matches!(
-            read_config_file(&file).unwrap_err(),
-            ConfigError::TooLarge { .. }
-        ));
-        let file = dir.write("latin1.toml", b"# caf\xe9\n", 0o600);
-        assert!(matches!(
-            read_config_file(&file).unwrap_err(),
-            ConfigError::NotUtf8 { .. }
-        ));
+        let (_dir, file, root) = setup("size", &big, 0o600);
+        let error = read_config_file(&file, &root).unwrap_err();
+        assert!(matches!(error, ConfigError::TooLarge { .. }));
+        let (_dir, file, root) = setup("latin1", b"# caf\xe9\n", 0o600);
+        let error = read_config_file(&file, &root).unwrap_err();
+        assert!(matches!(error, ConfigError::NotUtf8 { .. }));
     }
 
     #[test]
     fn directories_are_refused() {
-        let dir = TempDir::new("dir");
-        assert!(matches!(
-            read_config_file(&dir.0).unwrap_err(),
-            ConfigError::NotAFile { .. } | ConfigError::Io { .. }
-        ));
+        let (dir, _, root) = setup("dir", b"", 0o600);
+        let error = read_config_file(&dir.0, &root).unwrap_err();
+        assert!(matches!(error, ConfigError::NotAFile { .. }));
+    }
+
+    #[test]
+    fn paths_in_messages_cannot_control_the_terminal() {
+        let (dir, _, root) = setup("escape", b"", 0o600);
+        let error = load_config(Some(&dir.0.join("\u{1b}[31m")), &root).unwrap_err();
+        assert!(!error.to_string().contains('\u{1b}'), "{error}");
     }
 }

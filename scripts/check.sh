@@ -19,7 +19,15 @@ step "cargo deny (advisories, licences, bans, sources)"
 cargo deny --locked check
 
 step "cargo audit"
-cargo audit
+# Exceptions come from deny.toml, so both tools agree and both expire.
+exceptions="$(python3 -I scripts/audit-exceptions.py)"
+mapfile -t ignore < <(printf '%s' "$exceptions")
+cargo audit "${ignore[@]}"
+
+if [ "$(uname -s)" = Linux ]; then
+    step "no network access while scanning"
+    scripts/egress.sh
+fi
 
 step "internal dependency direction"
 cargo metadata --format-version 1 --no-deps --locked | python3 -I -c '

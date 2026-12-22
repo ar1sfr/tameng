@@ -14,6 +14,12 @@ publish = false
 # Every dependency is declared once here; crates use `name.workspace = true`.
 # Entries are added when a crate first uses them (unused entries trigger warnings).
 [workspace.dependencies]
+# Opens files relative to a directory handle, which std cannot do on stable Rust
+# (docs/design/tameng-core.md §16.2, O-12).
+rustix = { version = "1.1.6", default-features = false, features = ["fs", "std"] }
+# Linear-time matching for the secret rules, on bytes (design §16.5, O-13). No Unicode tables.
+regex = { version = "1.13.2", default-features = false, features = ["perf", "std"] }
+tameng-fixtures = { path = "crates/tameng-fixtures" }
 thiserror = "2.0.21"
 # Parsing only: no serde, no TOML writer (docs/design/tameng-core.md §13).
 toml = { version = "1.2.3", default-features = false, features = ["parse", "std"] }
